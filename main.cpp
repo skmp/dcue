@@ -130,10 +130,18 @@ struct alignas(32) pvr_vertex64_t {
 		};
 		uint32_t uv;
 		float uf32;
+		struct {
+			uint16_t uf32l;
+			uint16_t uf32h;
+		};
 	};
 	union {
 		uint32_t _dmy1;
 		float vf32;
+		struct {
+			uint16_t vf32l;
+			uint16_t vf32h;
+		};
 	};
 	
 	union {
@@ -163,9 +171,13 @@ struct alignas(32) pvr_vertex64_t1 {
 			uint16_t u;		/**< \brief Texture U coordinate */
 		};
 		uint32_t uv;
+		float uf32;
 	};
-	float    dmy1;
-	float    w;             // not real, just padding
+	union {
+		uint32_t dmy1;
+		float vf32;
+	};
+	float    tex_z;             // not real, just padding
 	uint32_t dmy3;
 };
 
@@ -936,24 +948,59 @@ float16 decode_compessed_uv[256] = {
 	112 / 127.f, 113 / 127.f, 114 / 127.f, 115 / 127.f, 116 / 127.f, 117 / 127.f, 118 / 127.f, 119 / 127.f, 120 / 127.f, 121 / 127.f, 122 / 127.f, 123 / 127.f, 124 / 127.f, 125 / 127.f, 126 / 127.f, 127 / 127.f
 };
 
+float decode_compessed_uv32[256] = {
+	-128 / 127.f, -127 / 127.f, -126 / 127.f, -125 / 127.f, -124 / 127.f, -123 / 127.f, -122 / 127.f, -121 / 127.f, -120 / 127.f, -119 / 127.f, -118 / 127.f, -117 / 127.f, -116 / 127.f, -115 / 127.f, -114 / 127.f, -113 / 127.f,
+	-112 / 127.f, -111 / 127.f, -110 / 127.f, -109 / 127.f, -108 / 127.f, -107 / 127.f, -106 / 127.f, -105 / 127.f, -104 / 127.f, -103 / 127.f, -102 / 127.f, -101 / 127.f, -100 / 127.f, -99 / 127.f, -98 / 127.f, -97 / 127.f,
+	-96 / 127.f, -95 / 127.f, -94 / 127.f, -93 / 127.f, -92 / 127.f, -91 / 127.f, -90 / 127.f, -89 / 127.f, -88 / 127.f, -87 / 127.f, -86 / 127.f, -85 / 127.f, -84 / 127.f, -83 / 127.f, -82 / 127.f, -81 / 127.f,
+	-80 / 127.f, -79 / 127.f, -78 / 127.f, -77 / 127.f, -76 / 127.f, -75 / 127.f, -74 / 127.f, -73 / 127.f, -72 / 127.f, -71 / 127.f, -70 / 127.f, -69 / 127.f, -68 / 127.f, -67 / 127.f, -66 / 127.f, -65 / 127.f,
+	-64 / 127.f, -63 / 127.f, -62 / 127.f, -61 / 127.f, -60 / 127.f, -59 / 127.f, -58 / 127.f, -57 / 127.f, -56 / 127.f, -55 / 127.f, -54 / 127.f, -53 / 127.f, -52 / 127.f, -51 / 127.f, -50 / 127.f, -49 / 127.f,
+	-48 / 127.f, -47 / 127.f, -46 / 127.f, -45 / 127.f, -44 / 127.f, -43 / 127.f, -42 / 127.f, -41 / 127.f, -40 / 127.f, -39 / 127.f, -38 / 127.f, -37 / 127.f, -36 / 127.f, -35 / 127.f, -34 / 127.f, -33 / 127.f,
+	-32 / 127.f, -31 / 127.f, -30 / 127.f, -29 / 127.f, -28 / 127.f, -27 / 127.f, -26 / 127.f, -25 / 127.f, -24 / 127.f, -23 / 127.f, -22 / 127.f, -21 / 127.f, -20 / 127.f, -19 / 127.f, -18 / 127.f, -17 / 127.f,
+	-16 / 127.f, -15 / 127.f, -14 / 127.f, -13 / 127.f, -12 / 127.f, -11 / 127.f, -10 / 127.f, -9 / 127.f, -8 / 127.f, -7 / 127.f, -6 / 127.f, -5 / 127.f, -4 / 127.f, -3 / 127.f, -2 / 127.f, -1 / 127.f,
+
+	0 / 127.f, 1 / 127.f, 2 / 127.f, 3 / 127.f, 4 / 127.f, 5 / 127.f, 6 / 127.f, 7 / 127.f, 8 / 127.f, 9 / 127.f, 10 / 127.f, 11 / 127.f, 12 / 127.f, 13 / 127.f, 14 / 127.f, 15 / 127.f,
+	16 / 127.f, 17 / 127.f, 18 / 127.f, 19 / 127.f, 20 / 127.f, 21 / 127.f, 22 / 127.f, 23 / 127.f, 24 / 127.f, 25 / 127.f, 26 / 127.f, 27 / 127.f, 28 / 127.f, 29 / 127.f, 30 / 127.f, 31 / 127.f,
+	32 / 127.f, 33 / 127.f, 34 / 127.f, 35 / 127.f, 36 / 127.f, 37 / 127.f, 38 / 127.f, 39 / 127.f, 40 / 127.f, 41 / 127.f, 42 / 127.f, 43 / 127.f, 44 / 127.f, 45 / 127.f, 46 / 127.f, 47 / 127.f,
+	48 / 127.f, 49 / 127.f, 50 / 127.f, 51 / 127.f, 52 / 127.f, 53 / 127.f, 54 / 127.f, 55 / 127.f, 56 / 127.f, 57 / 127.f, 58 / 127.f, 59 / 127.f, 60 / 127.f, 61 / 127.f, 62 / 127.f, 63 / 127.f,
+	64 / 127.f, 65 / 127.f, 66 / 127.f, 67 / 127.f, 68 / 127.f, 69 / 127.f, 70 / 127.f, 71 / 127.f, 72 / 127.f, 73 / 127.f, 74 / 127.f, 75 / 127.f, 76 / 127.f, 77 / 127.f, 78 / 127.f, 79 / 127.f,
+	80 / 127.f, 81 / 127.f, 82 / 127.f, 83 / 127.f, 84 / 127.f, 85 / 127.f, 86 / 127.f, 87 / 127.f, 88 / 127.f, 89 / 127.f, 90 / 127.f, 91 / 127.f, 92 / 127.f, 93 / 127.f, 94 / 127.f, 95 / 127.f,
+	96 / 127.f, 97 / 127.f, 98 / 127.f, 99 / 127.f, 100 / 127.f, 101 / 127.f, 102 / 127.f, 103 / 127.f, 104 / 127.f, 105 / 127.f, 106 / 127.f, 107 / 127.f, 108 / 127.f, 109 / 127.f, 110 / 127.f, 111 / 127.f,
+	112 / 127.f, 113 / 127.f, 114 / 127.f, 115 / 127.f, 116 / 127.f, 117 / 127.f, 118 / 127.f, 119 / 127.f, 120 / 127.f, 121 / 127.f, 122 / 127.f, 123 / 127.f, 124 / 127.f, 125 / 127.f, 126 / 127.f, 127 / 127.f
+};
+
 // decompressing via table may kick out some source verts from cache, but we can't do much about it
 // it is still faster
-template<bool small_uv>
+template<bool small_uv, bool target_float_uv>
 __attribute__ ((noinline)) void tnlMeshletCopyUVs(uint8_t* dst, const uint8_t* uvData, uint32_t vertexCount, uint32_t vertexSize) {
 	const uint8_t* next_vertex = uvData;
 
 	pvr_vertex64_t *sq  = (pvr_vertex64_t *)dst;
 	auto decompress_table = decode_compessed_uv + 128; // bias so we can do signed loads
+	auto decompress_table32 = decode_compessed_uv32 + 128;
 
 	do {
 		auto vertex = next_vertex;
 		next_vertex += vertexSize;
 
-		if (!small_uv) {
-			sq->uv = *(const uint32_t*)vertex;
+		if (target_float_uv) {
+			if (!small_uv) {
+				uint32_t packed_uv = *(const uint32_t*)vertex;
+				sq->vf32l = 0;
+				sq->vf32h = packed_uv;
+
+				sq->uf32l = 0;
+				sq->uf32h = packed_uv >> 16;
+			} else {
+				sq->uf32 = decompress_table32[*(const int8_t*)vertex++];
+				sq->vf32 = decompress_table32[*(const int8_t*)vertex];
+			}
 		} else {
-			sq->u = decompress_table[*(const int8_t*)vertex++].raw;
-			sq->v = decompress_table[*(const int8_t*)vertex].raw;
+			if (!small_uv) {
+				sq->uv = *(const uint32_t*)vertex;
+			} else {
+				sq->u = decompress_table[*(const int8_t*)vertex++].raw;
+				sq->v = decompress_table[*(const int8_t*)vertex].raw;
+			}
 		}
 
 		sq += 1;
@@ -1913,18 +1960,8 @@ void* interpolateAndSubmit(void* dst, const void* src1, const void* src2, uint32
 	v->z = w;
 
 	if (hasTexture) {
-		float16 v1_u,v1_v,v2_u,v2_v;
-		v1_u.raw = v1->u;
-		v1_v.raw = v1->v;
-
-		v2_u.raw = v2->u;
-		v2_v.raw = v2->v;
-
-		float16 v_u = v1_u + t * (v2_u - v1_u);
-		float16 v_v = v1_v + t * (v2_v - v1_v);
-
-		v->u = v_u.raw;
-		v->v = v_v.raw;
+		v->uf32 = v1->uf32 + t * (v2->uf32 - v1->uf32);
+		v->vf32 = v1->vf32 + t * (v2->vf32 - v1->vf32);
 
 		pvr_dr_commit(v);
 		v ++;
@@ -2277,9 +2314,11 @@ static constexpr void (*tnlMeshletTransformSelector[6])(uint8_t* dst, const uint
 	&tnlMeshletTransform<true , 2 >,
 };
 
-static constexpr void (*tnlMeshletCopyUVsSelector[2])(uint8_t* dst, const uint8_t* uvData, uint32_t vertexCount, uint32_t vertexSize) = {
-	&tnlMeshletCopyUVs<false>,
-	&tnlMeshletCopyUVs<true>
+static constexpr void (*tnlMeshletCopyUVsSelector[4])(uint8_t* dst, const uint8_t* uvData, uint32_t vertexCount, uint32_t vertexSize) = {
+	&tnlMeshletCopyUVs<false, false>,
+	&tnlMeshletCopyUVs<true, false>,
+	&tnlMeshletCopyUVs<false, true>,
+	&tnlMeshletCopyUVs<true, true>
 };
 
 static constexpr void (*tnlMeshletFillResidualSelector[1])(uint8_t* dstCol, uint32_t vertexCount, const RGBAf *residual) = {
@@ -2670,6 +2709,7 @@ void renderMesh(camera_t* cam, game_object_t* go) {
 
         auto meshletInfoBytes = &go->mesh->data[meshInfo[effectiveSubmeshNum].meshletOffset];
         
+		unsigned lastClippingRequired = 0;
 		size_t colorsSize = 0;
         for (int16_t meshletNum = 0; meshletNum < meshInfo[effectiveSubmeshNum].meshletCount; meshletNum++) {
             auto meshlet = (const MeshletInfo*)meshletInfoBytes;
@@ -2700,6 +2740,16 @@ void renderMesh(camera_t* cam, game_object_t* go) {
                 if (local_frustumTestResult == camera_t::SPHEREBOUNDARY_NEAR) {
                     clippingRequired = 1 + textured;
                 }
+
+				if (lastClippingRequired != clippingRequired) {
+					lastClippingRequired = clippingRequired;
+					if (clippingRequired) {
+						hdr.cmd &= ~(PVR_UVFMT_16BIT << PVR_TA_CMD_UVFMT_SHIFT);
+					} else {
+						hdr.cmd |= (PVR_UVFMT_16BIT << PVR_TA_CMD_UVFMT_SHIFT);
+					}
+					pvr_prim(&hdr, sizeof(hdr));
+				}
             }
 
             //isTextured, isNormaled, isColored, small_xyz, pad_xyz, small_uv
@@ -2736,6 +2786,8 @@ void renderMesh(camera_t* cam, game_object_t* go) {
                 }
 
                 unsigned small_uv = (selector & 32) ? 1 : 0;
+				small_uv += clippingRequired ? 2 : 0;
+
                 tnlMeshletCopyUVsSelector[small_uv](OCR_SPACE, &go->mesh->data[meshlet->vertexOffset] + uvOffset, meshlet->vertexCount, meshlet->vertexSize);
             }
 
@@ -3870,6 +3922,9 @@ void teleporter_trigger_t::interact() {
 Task zoom_in_out_t::doAnimation() {
 	float startTime = 0;
 
+	std::shared_ptr<pavo_flat_game_env_t> oldState;
+	pavo_state_t::pushEnv({.canMove = canMove, .canRotate = canRotate, .canLook = canLook}, &oldState);
+
 	do {
 		reactphysics3d::Transform(
 			finalPosition  + (targetPosition - finalPosition) * (startTime / zoomInDuration),
@@ -3905,6 +3960,8 @@ Task zoom_in_out_t::doAnimation() {
 		}
 		co_yield Step::Frame;
 	} while (startTime < zoomOutDuration);
+
+	pavo_state_t::popEnv(&oldState);
 }
 void zoom_in_out_t::interact() {
 	reactphysics3d::Transform targetTransform;
@@ -4534,6 +4591,10 @@ void capsule_collider_t::update(float deltaTime) {
 std::map<std::pair<float*, uint16_t*>, reactphysics3d::TriangleMesh*> mesh_collider_triangles;
 
 void mesh_collider_t::update(float deltaTime) {
+	// TODO: don't actually emit these?
+	if (!vertices) {
+		return;
+	}
 	if (!rigidBody) {
 		reactphysics3d::Transform t;
 		rigidBody = physicsWorld->createRigidBody(t);
@@ -4567,7 +4628,7 @@ reactphysics3d::PhysicsWorld* physicsWorld = nullptr;
 
 extern font_t fonts_0;
 extern font_t fonts_1;
-extern font_t fonts_19;
+extern font_t fonts_18;
 
 void measureText(font_t* font, float em, const char* text, float* width, float* height) {
 	auto len = strlen(text);
@@ -5646,7 +5707,7 @@ int main(int argc, const char** argv) {
 			}
 			drawTextLeftBottom(&fonts_0, 15, 40, 440, messageText, 1, 1, 1, 1);
 		} else if (lookAtMessage) {
-			drawTextCentered(&fonts_19, 40, 320, 240, lookAtMessage, 1, 1, 0.1, 0.1);
+			drawTextCentered(&fonts_18, 40, 320, 240, lookAtMessage, 1, 1, 0.1, 0.1);
 		}
 		#if defined(DEBUG_PHYSICS)
 		if (drawphys) {

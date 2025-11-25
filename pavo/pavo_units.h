@@ -180,7 +180,7 @@ struct pavo_unit_set_active_t: pavo_unit_t {
     pavo_unit_set_active_t(pavo_unit_t* onExit, size_t targetGameObjectIndex, bool setTo): onExit(onExit), targetGameObjectIndex(targetGameObjectIndex), setTo(setTo) { }
 };
 
-struct pavo_unit_set_enabled_t: pavo_unit_t {
+struct pavo_unit_box_collider_set_enabled_t: pavo_unit_t {
     pavo_unit_t* onExit;
 
     size_t targetBoxColliderIndex;
@@ -188,7 +188,7 @@ struct pavo_unit_set_enabled_t: pavo_unit_t {
 
     Task enter() override;
 
-    pavo_unit_set_enabled_t(pavo_unit_t* onExit, size_t targetBoxColliderIndex, bool setTo): onExit(onExit), targetBoxColliderIndex(targetBoxColliderIndex), setTo(setTo) { }
+    pavo_unit_box_collider_set_enabled_t(pavo_unit_t* onExit, size_t targetBoxColliderIndex, bool setTo): onExit(onExit), targetBoxColliderIndex(targetBoxColliderIndex), setTo(setTo) { }
 };
 
 
@@ -233,4 +233,14 @@ struct pavo_unit_play_sound_t: pavo_unit_t {
     Task enter() override;
 
     pavo_unit_play_sound_t(pavo_unit_t* onExit, size_t audioSourceIndex, size_t audioClipIndex): onExit(onExit), audioSourceIndex(audioSourceIndex), audioClipIndex(audioClipIndex) { }
+};
+
+struct bolt_unit_wait_for_seconds_t: pavo_unit_t {
+    pavo_unit_t* onExit;
+
+    float seconds;
+
+    Task enter() override;
+
+    bolt_unit_wait_for_seconds_t(pavo_unit_t* onExit, float seconds): onExit(onExit), seconds(seconds) { }
 };

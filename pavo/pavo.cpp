@@ -73,7 +73,7 @@ Task pavo_unit_set_active_t::enter() {
     return onExit->enter();
 }
 
-Task pavo_unit_set_enabled_t::enter() {
+Task pavo_unit_box_collider_set_enabled_t::enter() {
     if (targetBoxColliderIndex != SIZE_MAX) {
         box_colliders[targetBoxColliderIndex]->enabled = setTo;
         std::cout << "TODO: box_colliders[targetBoxColliderIndex]->enabled = setTo; " << targetBoxColliderIndex << " " << setTo << std::endl;
@@ -150,4 +150,8 @@ Task pavo_unit_mesh_collider_set_enabled_t::enter() {
 Task pavo_unit_play_sound_t::enter() {
     std::cout << "TODO: pavo_unit_play_sound_t::enter " << std::endl;
     return onExit->enter();
+}
+
+Task bolt_unit_wait_for_seconds_t::enter() {
+    co_yield WaitTime(seconds);
 }
