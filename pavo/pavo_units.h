@@ -244,3 +244,13 @@ struct bolt_unit_wait_for_seconds_t: pavo_unit_t {
 
     bolt_unit_wait_for_seconds_t(pavo_unit_t* onExit, float seconds): onExit(onExit), seconds(seconds) { }
 };
+
+struct pavo_unit_grant_achievement_t: pavo_unit_t {
+    pavo_unit_t* onExit;
+
+    const char* achievementID;
+
+    Task enter() override;
+
+    pavo_unit_grant_achievement_t(pavo_unit_t* onExit, const char* achievementID): onExit(onExit), achievementID(achievementID) { }
+};

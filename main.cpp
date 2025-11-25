@@ -39,6 +39,8 @@
 #include "vendor/stb/stb_image_write.h"
 #endif
 
+extern const char* LEVEL_NAME;
+
 float timeDeltaTime;
 
 // #define DEBUG_PHYSICS
@@ -5303,6 +5305,12 @@ int main(int argc, const char** argv) {
 	chdir("repack-data/tlj");
     #endif
 
+	{
+		#if defined(DC_SIM)
+		chdir("repack-data/tlj");
+		#endif
+		chdir(LEVEL_NAME);
+	}
 	loadScene("dream.ndt");
 
     InitializeHierarchy(gameObjects);
@@ -5311,6 +5319,13 @@ int main(int argc, const char** argv) {
 	InitializeFlowMachines();
 	InitializeAudioClips();
 	InitializeAudioSources();
+
+	{
+		#if defined(DC_SIM)
+		chdir("../..");
+		#endif
+		chdir("..");
+	}
 
 
     unsigned currentStamp = 0;

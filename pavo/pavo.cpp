@@ -132,6 +132,11 @@ Task pavo_unit_show_message_t::enter()  {
     co_yield onExit->enter();
 }
 
+Task pavo_unit_grant_achievement_t::enter() {
+    std::cout << "TODO: Grant achievement " << achievementID << std::endl;
+    co_yield onExit->enter();
+}
+
 Task pavo_unit_audio_source_play_t::enter() {
     std::cout << "TODO: pavo_unit_audio_source_play_t::enter " << std::endl;
     return onExit->enter();
