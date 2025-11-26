@@ -1497,17 +1497,19 @@ compressed_mesh_t process_mesh(mesh_t *mesh) {
 }
 
 int main(int argc, const char** argv) {
-    if (argc != 3) {
-        std::cout << argv[0] << " <scene.dat> <scene.ndt>" << std::endl;
+    if (argc != 4) {
+        std::cout << argv[0] << " <scene.dat> <scene.ndt> <repack-data-dir>" << std::endl;
         return 1;
     }
 
+    std::string repack_data_dir = argv[3];
+
     loadDreamScene(argv[1]);
 
-    mkdir("repack-data", 0755);
-    mkdir("repack-data/tex-tga", 0755);
-    mkdir("repack-data/tex", 0755);
-    mkdir("repack-data/mesh", 0755);
+    mkdir(repack_data_dir.c_str(), 0755);
+    mkdir((repack_data_dir + "/tex-tga").c_str(), 0755);
+    mkdir((repack_data_dir + "/tex").c_str(), 0755);
+    mkdir((repack_data_dir + "/mesh").c_str(), 0755);
 
     std::vector<pvr_tex> native_textures;
 	std::map<sha256_type, size_t> native_textures_map;
@@ -1520,7 +1522,7 @@ int main(int argc, const char** argv) {
         sha256_type hash_result = hash.sha256_final();
 
         std::stringstream ss;
-        ss << "repack-data/tex-tga/";
+        ss << repack_data_dir << "/tex-tga/";
         for (int h = 0; h < hash_result.size(); h++) {
             ss << std::hex << std::setw(2) << std::setfill('0') << (int)hash_result[h];
         }
@@ -1529,7 +1531,7 @@ int main(int argc, const char** argv) {
         auto tga_filename = ss.str();
 
         std::stringstream ss2;
-        ss2 << "repack-data/tex/";
+        ss2 << repack_data_dir << "/tex/";
         for (int h = 0; h < hash_result.size(); h++) {
             ss2 << std::hex << std::setw(2) << std::setfill('0') << (int)hash_result[h];
         }
@@ -1556,7 +1558,7 @@ int main(int argc, const char** argv) {
             writeTGA(tga_filename.c_str(), imageData, nw, nh, 32);
     
             std::stringstream encodeCmd;
-            encodeCmd << "../vendor/pvrtex/pvrtex -i " << tga_filename << " -o " << pvr_filename << " -c small -d";
+            encodeCmd << "vendor/pvrtex/pvrtex -i " << tga_filename << " -o " << pvr_filename << " -c small -d";
     
             std::cout << "Runing: " << encodeCmd.str() << std::endl;
             auto res = system(encodeCmd.str().c_str());
@@ -1594,7 +1596,7 @@ int main(int argc, const char** argv) {
         sha256_type hash_result = hash.sha256_final();
 
         std::stringstream ss;
-        ss << "repack-data/mesh/";
+        ss << repack_data_dir << "/mesh/";
         for (int h = 0; h < hash_result.size(); h++) {
             ss << std::hex << std::setw(2) << std::setfill('0') << (int)hash_result[h];
         }

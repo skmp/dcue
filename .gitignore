@@ -1,10 +1,3 @@
-*.sim.o
-*.sim.d
-*.o
-*.o3
-*.d
-*.elf
-build/repack-data/*
-levels/*
-gen/*
-build/*
+build
+levels
+.vscode
