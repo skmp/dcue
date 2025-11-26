@@ -6,11 +6,11 @@ MKDCDISC_PAD_OPTION=-N
 
 # Available levels - automatically discovered from levels directory
 LEVELS := $(notdir $(wildcard ../levels/*))
-MAIN_LEVEL ?= factoryforest
+MAIN_LEVEL ?= whitewalls
 
 # Object file directory
 OBJ_DIR = obj
-GEN_DIR = gen
+GEN_DIR = ../gen
 
 all: $(foreach level,$(LEVELS),tlj-$(level).elf tlj-sim-$(level).elf) repacker.elf
 
@@ -28,18 +28,20 @@ COMMON_SRCS = \
 	../audio_driver.cpp \
 	../pavo/pavo.cpp \
 	../vendor/gldc/alloc.cpp \
-	../vendor/dca3/thread.cpp
+	../vendor/dca3/thread.cpp \
+	$(GEN_DIR)/level_loader.cpp
 
 # Generated level.cpp files - placed in levels directory for simplicity
 GENERATED_LEVEL_CPPS := $(foreach level,$(LEVELS),../levels/$(level)/level.cpp)
 
 # Rule to generate level.cpp files
-../levels/%/level.cpp:
+$(GEN_DIR)/levels/%/level.cpp:
+	@mkdir -p $(dir $@)
 	@echo 'const char* LEVEL_NAME = "$*";' > $@
 
 # Level-specific source files template
 define LEVEL_SRCS
-../levels/$(1)/level.cpp \
+$(GEN_DIR)/levels/$(1)/level.cpp \
 ../levels/$(1)/hierarchy.cpp \
 ../levels/$(1)/components.cpp \
 ../levels/$(1)/animations.cpp \
@@ -102,6 +104,13 @@ include $(KOS_BASE)/Makefile.rules
 else
 $(warning "KOS_BASE is not set. Only prebuilt targets will work.")
 endif
+
+$(GEN_DIR)/level_loader.cpp: ../level_loader.s
+	mkdir -p $(GEN_DIR)
+	kos-as -o level_loader.o ../level_loader.s
+	sh-elf-ld -m shlelf -Ttext=0x8C008000 -e _start -o level_loader.elf level_loader.o
+	kos-objcopy -O binary level_loader.elf level_loader.bin
+	xxd -i level_loader.bin > $(GEN_DIR)/level_loader.cpp
 
 # Build rules for SH4 objects
 $(OBJ_DIR)/sh4/%.o: ../%.cpp
@@ -173,13 +182,13 @@ $(foreach level,$(LEVELS),$(eval $(call LEVEL_TARGET_RULES,$(level))))
 
 # Build all level ELFs for CDI
 ALL_LEVEL_ELFS := $(foreach level,$(LEVELS),tlj-$(level).elf)
-CDI_LEVEL_ELFS := $(foreach level,$(LEVELS),$(DATA_DIR)/$(level)/tlj-$(level).elf)
+CDI_LEVEL_ELFS := $(foreach level,$(LEVELS),$(DATA_DIR)/$(level)/tlj-$(level).bin)
 
 # Copy level ELFs to DATA_DIR for CDI packaging
 define COPY_LEVEL_ELF_RULE
-$$(DATA_DIR)/$(1)/tlj-$(1).elf: tlj-$(1).elf
+$$(DATA_DIR)/$(1)/tlj-$(1).bin: tlj-$(1).elf
 	@mkdir -p $$(dir $$@)
-	cp $$< $$@
+	kos-objcopy -R .stack -O binary $$< $$@
 endef
 
 $(foreach level,$(LEVELS),$(eval $(call COPY_LEVEL_ELF_RULE,$(level))))
@@ -234,7 +243,7 @@ assets: $(REPACKED_DREAMS) repack-data/fonts.repacked repack-data/audio.repacked
 	@echo "*** All assets repacked ***"
 
 $(PROJECT_NAME).cdi: $(CDI_LEVEL_ELFS) assets
-	mkdcdisc -e $(DATA_DIR)/$(MAIN_LEVEL)/tlj-$(MAIN_LEVEL).elf -o $(PROJECT_NAME).cdi -d $(DATA_DIR)/ $(MKDCDISC_PAD_OPTION) -n $(PROJECT_NAME) -a $(TEAM_NAME) -s $(DISC_SERIAL) -r $(RELEASE_DATE)
+	mkdcdisc -e tlj-$(MAIN_LEVEL).elf -o $(PROJECT_NAME).cdi -d $(DATA_DIR)/ $(MKDCDISC_PAD_OPTION) -n $(PROJECT_NAME) -a $(TEAM_NAME) -s $(DISC_SERIAL) -r $(RELEASE_DATE)
 
 sim: $(foreach level,$(LEVELS),tlj-sim-$(level).elf) assets
 	@echo && echo && echo "*** Build Completed Successfully (simulator builds) ***" && echo && echo
@@ -256,7 +265,6 @@ define FONT_RULE
 $(call pvr_target,$(1)): $(1) | pvrtex
 	@mkdir -p $$(dir $$@) $$(dir $(call tmp_file,$(1)))
 	cp $$< $(call tmp_file,$(1))
-	mogrify -resize '256x256>' $(call tmp_file,$(1))
 	convert $(call tmp_file,$(1)) -channel RGB -negate +channel $(call tmp_file,$(1))
 	../vendor/pvrtex/pvrtex -i $(call tmp_file,$(1)) -o $$@ -c small -d
 endef

@@ -5,4 +5,6 @@
 *.d
 *.elf
 build/repack-data/*
-first_level/*
+levels/*
+gen/*
+build/*

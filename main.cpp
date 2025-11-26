@@ -5320,13 +5320,7 @@ int main(int argc, const char** argv) {
 	InitializeAudioClips();
 	InitializeAudioSources();
 
-	{
-		#if defined(DC_SIM)
-		chdir("../..");
-		#endif
-		chdir("..");
-	}
-
+	printf("VRAM: %d KB free\n", static_cast<int>(alloc_count_free()) / 1024);
 
     unsigned currentStamp = 0;
 
