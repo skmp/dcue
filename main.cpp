@@ -2,6 +2,9 @@
 #include <dc/maple.h>
 #include <dc/matrix.h>
 #include <dc/maple/controller.h>
+
+#include <sys/ioctl.h>
+
 #include "dcue/types-native.h"
 #include "vendor/gldc/alloc.h"
 
@@ -40,6 +43,16 @@
 #endif
 
 extern const char* LEVEL_NAME;
+extern unsigned char build_level_loader_bin[];
+extern unsigned int build_level_loader_bin_len;
+
+#define INVETNORY_ITEM_LEN 64
+#define INVETNORY_COUNT 256
+
+#define INVETNORY_SIZE (INVETNORY_ITEM_LEN * INVETNORY_COUNT)
+
+uintptr_t arch_stack_16m = 0x8CFFFF00 - INVETNORY_SIZE;
+uintptr_t arch_stack_32m = 0x8DFFFF00 - INVETNORY_SIZE;
 
 float timeDeltaTime;
 
@@ -5320,7 +5333,24 @@ int main(int argc, const char** argv) {
 	InitializeAudioClips();
 	InitializeAudioSources();
 
-	printf("VRAM: %d KB free\n", static_cast<int>(alloc_count_free()) / 1024);
+	printf("VRAM: %d KB free, arch_top: %08x\n", static_cast<int>(alloc_count_free()) / 1024, static_cast<unsigned>(_arch_mem_top));
+
+	#if 0
+	if (strcmp(LEVEL_NAME, "factoryforest") != 0) {
+		// find file and size
+		int fd = fs_open("/cd/factoryforest/tlj-factoryforest.bin", O_RDONLY);
+		int file_sector  = ioctl(fd, IOCTL_ISO9660_GET_FIRST_EXTENT);
+		off_t file_size = lseek(fd, 0, SEEK_END);
+		close(fd);
+		
+		// load level loader
+		auto mask = irq_disable();
+		memcpy((void*)0x8CFFFF00, build_level_loader_bin, build_level_loader_bin_len);
+		((void(*)(unsigned, unsigned, unsigned, unsigned))0x8CFFFF00)(
+			150 + file_sector, (file_size + 2047) / 2048, 0x8c010000, 0
+		);
+	}
+	#endif
 
     unsigned currentStamp = 0;
 

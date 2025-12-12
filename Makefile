@@ -109,7 +109,7 @@ endif
 $(GEN_DIR)/level_loader.cpp: level_loader.s
 	mkdir -p $(GEN_DIR)
 	kos-as -o $(BUILD_DIR)/level_loader.o level_loader.s
-	sh-elf-ld -m shlelf -Ttext=0x8C008000 -e _start -o $(BUILD_DIR)/level_loader.elf $(BUILD_DIR)/level_loader.o
+	sh-elf-ld -m shlelf -Ttext=0x8CFFFF00 -e _start -o $(BUILD_DIR)/level_loader.elf $(BUILD_DIR)/level_loader.o
 	kos-objcopy -O binary $(BUILD_DIR)/level_loader.elf $(BUILD_DIR)/level_loader.bin
 	xxd -i $(BUILD_DIR)/level_loader.bin > $(GEN_DIR)/level_loader.cpp
 

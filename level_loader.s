@@ -9,6 +9,7 @@ _start:
     mov.l r7, @(12,r0)
 
     mov.l syscall_vector, r14
+    mov.l @r14, r14
 
     ! Init gdrom syscall
     mov #3, r7
@@ -20,6 +21,7 @@ _start:
     mov #0, r7
     jsr @r14
     mov #0, r6
+
 
     ! r0 is now the queued command
     mov r0, r13
