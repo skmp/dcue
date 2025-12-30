@@ -84,12 +84,8 @@ struct camera_t {
 		buildPlanes();
     }
 
-    void setFOV(float hfov, float ratio)
+    void setFOV(float w, float h, float hfov, float ratio)
     {
-        float w, h;
-
-        w = (float)640;
-        h = (float)480;
         if(w < 1 || h < 1){
             w = 1;
             h = 1;
@@ -106,9 +102,9 @@ struct camera_t {
         viewOffset = { 0.0f, 0.0f };
     }
 
-    void beforeRender(float aspect) {
+    void beforeRender(float fbw, float fbh,float aspect) {
         farPlane = farPlaneUnity / 4;
-        setFOV(fov, aspect);
+        setFOV(fbw, fbh, fov, aspect);
         buildClipPersp();
         
         // calculate devViewProjScreen
@@ -178,8 +174,8 @@ struct camera_t {
 
         // DCE_MatrixViewport(0, 0, 640, 480);
         {
-            float width = 640;
-            float height = 480;
+            float width = fbw;
+            float height = fbh;
             float x = 0;
             float y = 0;
             DCE_MAT_SCREENVIEW[0][0] = -width * 0.5f;

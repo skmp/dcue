@@ -5,9 +5,9 @@
 #include <cstdint>
 #include <cstddef>
 
-#include "dc/pvr.h"
-
 #include "../components.h"
+
+typedef void *pvr_ptr_t;
 
 namespace native {
     struct texture_t {

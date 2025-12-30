@@ -548,18 +548,22 @@ size_t alloc_count_continuous() {
 }
 
 pvr_ptr_t pvr_mem_malloc(size_t size) {
+    assert(false && "pvr_mem_malloc is deprecated, use alloc_malloc instead");
     return (pvr_ptr_t)alloc_malloc(nullptr, size);
 }
 
 void pvr_mem_free(pvr_ptr_t chunk) {
+    assert(false && "pvr_mem_free is deprecated, use alloc_free instead");
     alloc_free((void*) chunk);
 }
 
 uint32_t pvr_mem_available(void) {
+    assert(false && "pvr_mem_available is deprecated, use alloc_count_free instead");
     return alloc_count_free();
 }
 
 void pvr_mem_reset(void) {
+    assert(false && "pvr_mem_reset is deprecated, use alloc_shutdown and alloc_init instead");
     alloc_shutdown();
     if (pvr_state.valid) {
         assert((pvr_state.texture_base & 31) == 0);

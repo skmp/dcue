@@ -1,4 +1,3 @@
-#include <dc/pvr.h>
 #include <dc/maple.h>
 #include <dc/matrix.h>
 #include <dc/maple/controller.h>
@@ -22,6 +21,24 @@
 #include <chrono>
 #include <map>
 
+#include <dc/asic.h>
+#include "memorymap.hpp"
+
+#include "holly/core/object_list_bits.hpp"
+#include "holly/core/region_array.hpp"
+#include "holly/core/region_array_bits.hpp"
+#include "holly/core/parameter_bits.hpp"
+#include "holly/core/parameter.hpp"
+#include "holly/ta/global_parameter.hpp"
+#include "holly/ta/vertex_parameter.hpp"
+#include "holly/ta/parameter_bits.hpp"
+#include "holly/holly.hpp"
+#include "holly/holly_bits.hpp"
+
+#include "sh7091/sh7091.hpp"
+#include "sh7091/pref.hpp"
+#include "sh7091/store_queue_transfer.hpp"
+
 #include "components.h"
 #include "components/animations.h"
 #include "components/hierarchy.h"
@@ -36,6 +53,1580 @@
 #include "pavo/pavo.h"
 
 #include "dcue/coroutines.h"
+
+////////////////////////////////////////////////////////////////////////////////
+/// pvr driver bs
+////////////////////////////////////////////////////////////////////////////////
+
+uint32_t framebuffer_start;
+uint32_t isp_tsp_parameter_start;
+uint32_t region_array_start;
+uint32_t object_list_start;
+
+// these addresses are in "64-bit" texture memory address space:
+uint32_t texture_start;
+uint32_t rtt_start;
+uint32_t rtt_start_256;
+uint32_t rtt_start_128;
+uint32_t rtt_start_128tw;
+uint32_t rtt_start_64;
+uint32_t rtt_start_64sub;
+uint32_t rtt_start_32tonal;
+
+holly::core::region_array::list_block_size list_block_size = {
+	.opaque = 8 * 4,
+};
+
+holly::core::region_array::list_block_size list_block_size2 = {
+	.translucent = 8 * 4,
+};
+
+holly::core::region_array::list_block_size list_block_size3 = {
+	.opaque = 16 * 4,
+	.translucent = 8 * 4,
+	.punch_through = 8 * 4,
+};
+
+
+void transfer_background_polygon(uint32_t isp_tsp_parameter_start)
+{
+  using namespace holly::core::parameter;
+
+  using parameter = isp_tsp_parameter<3>;
+
+  volatile parameter * polygon = (volatile parameter *)&texture_memory32[isp_tsp_parameter_start];
+
+  polygon->isp_tsp_instruction_word = isp_tsp_instruction_word::depth_compare_mode::always
+                                    | isp_tsp_instruction_word::culling_mode::no_culling;
+
+  polygon->tsp_instruction_word = tsp_instruction_word::src_alpha_instr::one
+                                | tsp_instruction_word::dst_alpha_instr::zero
+                                | tsp_instruction_word::fog_control::no_fog;
+
+  polygon->texture_control_word = 0;
+
+  polygon->vertex[0].x =  0.0f;
+  polygon->vertex[0].y =  0.0f;
+  polygon->vertex[0].z =  0.00001f;
+  polygon->vertex[0].base_color = 0;
+
+  polygon->vertex[1].x = 32.0f;
+  polygon->vertex[1].y =  0.0f;
+  polygon->vertex[1].z =  0.00001f;
+  polygon->vertex[1].base_color = 0;
+
+  polygon->vertex[2].x = 32.0f;
+  polygon->vertex[2].y = 32.0f;
+  polygon->vertex[2].z =  0.00001f;
+  polygon->vertex[2].base_color = 0;
+}
+
+static inline uint32_t transfer_ta_global_end_of_list(uint32_t store_queue_ix)
+{
+  using namespace holly::ta;
+  using namespace holly::ta::parameter;
+
+  //
+  // TA "end of list" global transfer
+  //
+  volatile global_parameter::end_of_list * end_of_list = (volatile global_parameter::end_of_list *)&store_queue[store_queue_ix];
+  store_queue_ix += (sizeof (global_parameter::end_of_list));
+
+  end_of_list->parameter_control_word = parameter_control_word::para_type::end_of_list;
+
+  // start store queue transfer of `end_of_list` to the TA
+  pref(end_of_list);
+
+  return store_queue_ix;
+}
+
+static inline uint32_t transfer_ta_global_polygon(uint32_t store_queue_ix, uint32_t texture_address)
+{
+  using namespace holly::core::parameter;
+  using namespace holly::ta;
+  using namespace holly::ta::parameter;
+
+  //
+  // TA polygon global transfer
+  //
+
+  volatile global_parameter::polygon_type_0 * polygon = (volatile global_parameter::polygon_type_0 *)&store_queue[store_queue_ix];
+  store_queue_ix += (sizeof (global_parameter::polygon_type_0));
+
+  polygon->parameter_control_word = parameter_control_word::para_type::polygon_or_modifier_volume
+                                  | parameter_control_word::list_type::opaque
+                                  | parameter_control_word::col_type::packed_color
+                                  | parameter_control_word::gouraud
+                                  | parameter_control_word::texture;
+
+  polygon->isp_tsp_instruction_word = isp_tsp_instruction_word::depth_compare_mode::greater
+                                    | isp_tsp_instruction_word::culling_mode::no_culling;
+  // Note that it is not possible to use
+  // ISP_TSP_INSTRUCTION_WORD::GOURAUD_SHADING in this isp_tsp_instruction_word,
+  // because `gouraud` is one of the bits overwritten by the value in
+  // parameter_control_word. See DCDBSysArc990907E.pdf page 200.
+
+  polygon->tsp_instruction_word = tsp_instruction_word::src_alpha_instr::one
+                                | tsp_instruction_word::dst_alpha_instr::zero
+                                | tsp_instruction_word::fog_control::no_fog
+                                | tsp_instruction_word::filter_mode::bilinear_filter
+                                | tsp_instruction_word::texture_shading_instruction::modulate
+                                | tsp_instruction_word::texture_u_size::_256
+                                | tsp_instruction_word::texture_v_size::_256;
+
+  polygon->texture_control_word = texture_control_word::pixel_format::rgb565
+                                | texture_control_word::scan_order::non_twiddled
+                                | texture_control_word::texture_address(texture_address / 8);
+
+  // start store queue transfer of `polygon` to the TA
+  pref(polygon);
+
+  return store_queue_ix;
+}
+
+static inline uint32_t transfer_ta_global_polygon_quad(uint32_t store_queue_ix, uint32_t texture_address, uint32_t uv, bool untwiddled)
+{
+  using namespace holly::core::parameter;
+  using namespace holly::ta;
+  using namespace holly::ta::parameter;
+
+  //
+  // TA polygon global transfer
+  //
+
+  volatile global_parameter::polygon_type_0 * polygon = (volatile global_parameter::polygon_type_0 *)&store_queue[store_queue_ix];
+  store_queue_ix += (sizeof (global_parameter::polygon_type_0));
+
+  polygon->parameter_control_word = parameter_control_word::para_type::polygon_or_modifier_volume
+                                  | parameter_control_word::list_type::opaque
+                                  | parameter_control_word::col_type::packed_color
+                                  | parameter_control_word::texture;
+
+  polygon->isp_tsp_instruction_word = isp_tsp_instruction_word::depth_compare_mode::always
+                                    | isp_tsp_instruction_word::culling_mode::no_culling;
+  // Note that it is not possible to use
+  // ISP_TSP_INSTRUCTION_WORD::GOURAUD_SHADING in this isp_tsp_instruction_word,
+  // because `gouraud` is one of the bits overwritten by the value in
+  // parameter_control_word. See DCDBSysArc990907E.pdf page 200.
+
+  polygon->tsp_instruction_word = tsp_instruction_word::src_alpha_instr::one
+                                | tsp_instruction_word::dst_alpha_instr::zero
+                                | tsp_instruction_word::fog_control::no_fog
+                                | (untwiddled?tsp_instruction_word::filter_mode::bilinear_filter:tsp_instruction_word::filter_mode::point_sampled)
+                                | tsp_instruction_word::texture_shading_instruction::decal
+                                | uv;
+
+  polygon->texture_control_word = texture_control_word::pixel_format::rgb565
+                                | (untwiddled?texture_control_word::scan_order::non_twiddled:texture_control_word::scan_order::twiddled)
+                                | texture_control_word::texture_address(texture_address / 8);
+
+  // start store queue transfer of `polygon` to the TA
+  pref(polygon);
+
+  return store_queue_ix;
+}
+
+
+static inline uint32_t transfer_ta_global_empty(uint32_t store_queue_ix, uint32_t list)
+{
+  using namespace holly::core::parameter;
+  using namespace holly::ta;
+  using namespace holly::ta::parameter;
+
+  //
+  // TA polygon global transfer
+  //
+
+  volatile global_parameter::polygon_type_0 * polygon = (volatile global_parameter::polygon_type_0 *)&store_queue[store_queue_ix];
+  store_queue_ix += (sizeof (global_parameter::polygon_type_0));
+
+  polygon->parameter_control_word = parameter_control_word::para_type::polygon_or_modifier_volume
+                                  | list
+                                  | parameter_control_word::col_type::packed_color
+                                  | parameter_control_word::texture;
+
+  polygon->isp_tsp_instruction_word = isp_tsp_instruction_word::depth_compare_mode::always
+                                    | isp_tsp_instruction_word::culling_mode::no_culling;
+  // Note that it is not possible to use
+  // ISP_TSP_INSTRUCTION_WORD::GOURAUD_SHADING in this isp_tsp_instruction_word,
+  // because `gouraud` is one of the bits overwritten by the value in
+  // parameter_control_word. See DCDBSysArc990907E.pdf page 200.
+
+  polygon->tsp_instruction_word = tsp_instruction_word::src_alpha_instr::one
+                                | tsp_instruction_word::dst_alpha_instr::zero
+                                | tsp_instruction_word::fog_control::no_fog
+                                | tsp_instruction_word::filter_mode::bilinear_filter
+                                | tsp_instruction_word::texture_shading_instruction::decal
+								;
+
+  polygon->texture_control_word = texture_control_word::pixel_format::rgb565
+                                | texture_control_word::scan_order::non_twiddled
+                                | texture_control_word::texture_address(0 / 8);
+
+  // start store queue transfer of `polygon` to the TA
+  pref(polygon);
+
+  return store_queue_ix;
+}
+
+static inline uint32_t transfer_ta_global_polygon_quad_f(uint32_t store_queue_ix, uint32_t texture_address, uint32_t uv, uint32_t blend, bool textured = true)
+{
+  using namespace holly::core::parameter;
+  using namespace holly::ta;
+  using namespace holly::ta::parameter;
+
+  //
+  // TA polygon global transfer
+  //
+
+  volatile global_parameter::polygon_type_0 * polygon = (volatile global_parameter::polygon_type_0 *)&store_queue[store_queue_ix];
+  store_queue_ix += (sizeof (global_parameter::polygon_type_0));
+
+  polygon->parameter_control_word = parameter_control_word::para_type::polygon_or_modifier_volume
+                                  | parameter_control_word::list_type::translucent
+                                  | parameter_control_word::col_type::packed_color
+                                  | (textured?parameter_control_word::texture:0);
+
+  polygon->isp_tsp_instruction_word = isp_tsp_instruction_word::depth_compare_mode::always
+                                    | isp_tsp_instruction_word::culling_mode::no_culling;
+  // Note that it is not possible to use
+  // ISP_TSP_INSTRUCTION_WORD::GOURAUD_SHADING in this isp_tsp_instruction_word,
+  // because `gouraud` is one of the bits overwritten by the value in
+  // parameter_control_word. See DCDBSysArc990907E.pdf page 200.
+
+  polygon->tsp_instruction_word = blend
+                                | tsp_instruction_word::fog_control::no_fog
+                                | tsp_instruction_word::filter_mode::point_sampled
+                                | tsp_instruction_word::texture_shading_instruction::decal
+                                | uv;
+
+  polygon->texture_control_word = texture_control_word::pixel_format::rgb565
+                                | texture_control_word::scan_order::non_twiddled
+                                | texture_control_word::texture_address(texture_address / 8);
+
+  // start store queue transfer of `polygon` to the TA
+  pref(polygon);
+
+  return store_queue_ix;
+}
+
+static inline uint32_t transfer_ta_global_polygon_quad0(uint32_t store_queue_ix, uint32_t texture_address, uint32_t uv)
+{
+  using namespace holly::core::parameter;
+  using namespace holly::ta;
+  using namespace holly::ta::parameter;
+
+  //
+  // TA polygon global transfer
+  //
+
+  volatile global_parameter::polygon_type_0 * polygon = (volatile global_parameter::polygon_type_0 *)&store_queue[store_queue_ix];
+  store_queue_ix += (sizeof (global_parameter::polygon_type_0));
+
+  polygon->parameter_control_word = parameter_control_word::para_type::polygon_or_modifier_volume
+                                  | parameter_control_word::list_type::translucent
+                                  | parameter_control_word::col_type::packed_color
+                                  | parameter_control_word::texture;
+
+  polygon->isp_tsp_instruction_word = isp_tsp_instruction_word::depth_compare_mode::always
+                                    | isp_tsp_instruction_word::culling_mode::no_culling;
+  // Note that it is not possible to use
+  // ISP_TSP_INSTRUCTION_WORD::GOURAUD_SHADING in this isp_tsp_instruction_word,
+  // because `gouraud` is one of the bits overwritten by the value in
+  // parameter_control_word. See DCDBSysArc990907E.pdf page 200.
+
+  polygon->tsp_instruction_word = tsp_instruction_word::src_alpha_instr::one
+                                | tsp_instruction_word::dst_alpha_instr::one
+                                | tsp_instruction_word::fog_control::no_fog
+                                | tsp_instruction_word::filter_mode::bilinear_filter
+                                | tsp_instruction_word::texture_shading_instruction::modulate
+                                | uv;
+
+  polygon->texture_control_word = texture_control_word::pixel_format::rgb565
+                                | texture_control_word::scan_order::non_twiddled
+                                | texture_control_word::texture_address(texture_address / 8);
+
+  // start store queue transfer of `polygon` to the TA
+  pref(polygon);
+
+  return store_queue_ix;
+}
+
+static inline uint32_t transfer_ta_global_polygon_quad1(uint32_t store_queue_ix, uint32_t texture_address, uint32_t uv)
+{
+  using namespace holly::core::parameter;
+  using namespace holly::ta;
+  using namespace holly::ta::parameter;
+
+  //
+  // TA polygon global transfer
+  //
+
+  volatile global_parameter::polygon_type_0 * polygon = (volatile global_parameter::polygon_type_0 *)&store_queue[store_queue_ix];
+  store_queue_ix += (sizeof (global_parameter::polygon_type_0));
+
+  polygon->parameter_control_word = parameter_control_word::para_type::polygon_or_modifier_volume
+                                  | parameter_control_word::list_type::translucent
+                                  | parameter_control_word::col_type::packed_color
+                                  | parameter_control_word::texture;
+
+  polygon->isp_tsp_instruction_word = isp_tsp_instruction_word::depth_compare_mode::always
+                                    | isp_tsp_instruction_word::culling_mode::no_culling;
+  // Note that it is not possible to use
+  // ISP_TSP_INSTRUCTION_WORD::GOURAUD_SHADING in this isp_tsp_instruction_word,
+  // because `gouraud` is one of the bits overwritten by the value in
+  // parameter_control_word. See DCDBSysArc990907E.pdf page 200.
+
+  polygon->tsp_instruction_word = tsp_instruction_word::src_alpha_instr::one
+                                | tsp_instruction_word::dst_alpha_instr::one
+                                | tsp_instruction_word::fog_control::no_fog
+                                | tsp_instruction_word::filter_mode::bilinear_filter
+                                | tsp_instruction_word::texture_shading_instruction::modulate
+                                | uv;
+
+  polygon->texture_control_word = texture_control_word::pixel_format::rgb565
+                                // | texture_control_word::scan_order::non_twiddled
+                                | texture_control_word::texture_address(texture_address / 8);
+
+  // start store queue transfer of `polygon` to the TA
+  pref(polygon);
+
+  return store_queue_ix;
+}
+
+static inline uint32_t transfer_ta_global_polygon_quad2(uint32_t store_queue_ix, uint32_t texture_address, uint32_t uv)
+{
+  using namespace holly::core::parameter;
+  using namespace holly::ta;
+  using namespace holly::ta::parameter;
+
+  //
+  // TA polygon global transfer
+  //
+
+  volatile global_parameter::polygon_type_0 * polygon = (volatile global_parameter::polygon_type_0 *)&store_queue[store_queue_ix];
+  store_queue_ix += (sizeof (global_parameter::polygon_type_0));
+
+  polygon->parameter_control_word = parameter_control_word::para_type::polygon_or_modifier_volume
+                                  | parameter_control_word::list_type::translucent
+                                  | parameter_control_word::col_type::packed_color
+                                  | parameter_control_word::texture;
+
+  polygon->isp_tsp_instruction_word = isp_tsp_instruction_word::depth_compare_mode::always
+                                    | isp_tsp_instruction_word::culling_mode::no_culling;
+  // Note that it is not possible to use
+  // ISP_TSP_INSTRUCTION_WORD::GOURAUD_SHADING in this isp_tsp_instruction_word,
+  // because `gouraud` is one of the bits overwritten by the value in
+  // parameter_control_word. See DCDBSysArc990907E.pdf page 200.
+
+  polygon->tsp_instruction_word = tsp_instruction_word::src_alpha_instr::one
+                                | tsp_instruction_word::dst_alpha_instr::zero
+                                | tsp_instruction_word::fog_control::no_fog
+                                | tsp_instruction_word::filter_mode::bilinear_filter
+                                | tsp_instruction_word::texture_shading_instruction::modulate
+                                | uv;
+
+  polygon->texture_control_word = texture_control_word::pixel_format::rgb565
+                                // | texture_control_word::scan_order::non_twiddled
+                                | texture_control_word::texture_address(texture_address / 8);
+
+  // start store queue transfer of `polygon` to the TA
+  pref(polygon);
+
+  return store_queue_ix;
+}
+
+static inline uint32_t transfer_ta_global_polygon_quad3(uint32_t store_queue_ix, uint32_t texture_address, uint32_t uv)
+{
+  using namespace holly::core::parameter;
+  using namespace holly::ta;
+  using namespace holly::ta::parameter;
+
+  //
+  // TA polygon global transfer
+  //
+
+  volatile global_parameter::polygon_type_0 * polygon = (volatile global_parameter::polygon_type_0 *)&store_queue[store_queue_ix];
+  store_queue_ix += (sizeof (global_parameter::polygon_type_0));
+
+  polygon->parameter_control_word = parameter_control_word::para_type::polygon_or_modifier_volume
+                                  | parameter_control_word::list_type::translucent
+                                  | parameter_control_word::col_type::packed_color
+                                  | parameter_control_word::texture;
+
+  polygon->isp_tsp_instruction_word = isp_tsp_instruction_word::depth_compare_mode::always
+                                    | isp_tsp_instruction_word::culling_mode::no_culling;
+  // Note that it is not possible to use
+  // ISP_TSP_INSTRUCTION_WORD::GOURAUD_SHADING in this isp_tsp_instruction_word,
+  // because `gouraud` is one of the bits overwritten by the value in
+  // parameter_control_word. See DCDBSysArc990907E.pdf page 200.
+
+  polygon->tsp_instruction_word = tsp_instruction_word::src_alpha_instr::one
+                                | tsp_instruction_word::dst_alpha_instr::one
+                                | tsp_instruction_word::fog_control::no_fog
+                                | tsp_instruction_word::filter_mode::bilinear_filter
+                                | tsp_instruction_word::texture_shading_instruction::modulate
+                                | uv;
+
+  polygon->texture_control_word = texture_control_word::pixel_format::rgb565
+                                // | texture_control_word::scan_order::non_twiddled
+                                | texture_control_word::texture_address(texture_address / 8);
+
+  // start store queue transfer of `polygon` to the TA
+  pref(polygon);
+
+  return store_queue_ix;
+}
+
+static inline uint32_t transfer_ta_vertex_triangle(uint32_t store_queue_ix,
+                                                   float ax, float ay, float az, float au, float av, uint32_t ac,
+                                                   float bx, float by, float bz, float bu, float bv, uint32_t bc,
+                                                   float cx, float cy, float cz, float cu, float cv, uint32_t cc)
+{
+  using namespace holly::ta;
+  using namespace holly::ta::parameter;
+
+  //
+  // TA polygon vertex transfer
+  //
+
+  volatile vertex_parameter::polygon_type_3 * vertex = (volatile vertex_parameter::polygon_type_3 *)&store_queue[store_queue_ix];
+  store_queue_ix += (sizeof (vertex_parameter::polygon_type_3)) * 3;
+
+  // bottom left
+  vertex[0].parameter_control_word = parameter_control_word::para_type::vertex_parameter;
+  vertex[0].x = ax;
+  vertex[0].y = ay;
+  vertex[0].z = az;
+  vertex[0].u = au;
+  vertex[0].v = av;
+  vertex[0].base_color = ac;
+  vertex[0].offset_color = 0;
+
+  // start store queue transfer of `vertex[0]` to the TA
+  pref(&vertex[0]);
+
+  // top center
+  vertex[1].parameter_control_word = parameter_control_word::para_type::vertex_parameter;
+  vertex[1].x = bx;
+  vertex[1].y = by;
+  vertex[1].z = bz;
+  vertex[1].u = bu;
+  vertex[1].v = bv;
+  vertex[1].base_color = bc;
+  vertex[1].offset_color = 0;
+
+  // start store queue transfer of `vertex[1]` to the TA
+  pref(&vertex[1]);
+
+  // bottom right
+  vertex[2].parameter_control_word = parameter_control_word::para_type::vertex_parameter
+                                   | parameter_control_word::end_of_strip;
+  vertex[2].x = cx;
+  vertex[2].y = cy;
+  vertex[2].z = cz;
+  vertex[2].u = cu;
+  vertex[2].v = cv;
+  vertex[2].base_color = cc;
+  vertex[2].offset_color = 0;
+
+  // start store queue transfer of `params[2]` to the TA
+  pref(&vertex[2]);
+
+  return store_queue_ix;
+}
+
+static float tonal_offset = 0.0f;
+static float tonal_multiplier = 1;
+
+uint16_t tonal_buffer[32*32];
+
+void transfer_ta_quad(float w, float h, uint32_t texture_address, uint32_t uv, bool untwiddled = true)
+{
+  {
+    using namespace sh7091;
+    using sh7091::sh7091;
+
+    // set the store queue destination address to the TA Polygon Converter FIFO
+    sh7091.CCN.QACR0 = sh7091::ccn::qacr0::address(ta_fifo_polygon_converter);
+    sh7091.CCN.QACR1 = sh7091::ccn::qacr1::address(ta_fifo_polygon_converter);
+  }
+
+  uint32_t store_queue_ix = 0;
+
+  store_queue_ix = transfer_ta_global_polygon_quad(store_queue_ix, texture_address, uv, untwiddled);
+
+  // vertex color is irrelevant in "decal" mode
+  uint32_t va_color = 0;
+  uint32_t vb_color = 0;
+  uint32_t vc_color = 0;
+
+  store_queue_ix = transfer_ta_vertex_triangle(store_queue_ix,
+                                                0, 0, 1, 0, 0, va_color,
+                                                w, 0, 1, 1, 0, vb_color,
+                                                w, h, 1, 1, 1, vc_color);
+                                                
+  store_queue_ix = transfer_ta_vertex_triangle(store_queue_ix,
+                                                0, 0, 1, 0, 0, va_color,
+                                                0, h, 1, 0, 1, vb_color,
+                                                w, h, 1, 1, 1, vc_color);
+
+  store_queue_ix = transfer_ta_global_end_of_list(store_queue_ix);
+}
+
+void transfer_ta_quad_sub(float w, float h, uint32_t texture_address, uint32_t uv, bool untwiddled = true)
+{
+  using namespace holly::core::parameter;
+  using namespace holly::ta;
+  using namespace holly::ta::parameter;
+
+  {
+    using namespace sh7091;
+    using sh7091::sh7091;
+
+    // set the store queue destination address to the TA Polygon Converter FIFO
+    sh7091.CCN.QACR0 = sh7091::ccn::qacr0::address(ta_fifo_polygon_converter);
+    sh7091.CCN.QACR1 = sh7091::ccn::qacr1::address(ta_fifo_polygon_converter);
+  }
+
+  uint32_t store_queue_ix = 0;
+
+  
+
+  // vertex color is irrelevant in "decal" mode
+  uint32_t va_color = 0xFFFFFFFF;
+  uint32_t vb_color = 0xFFFFFFFF;
+  uint32_t vc_color = 0xFFFFFFFF;
+
+  // ACUM = COL
+  store_queue_ix = transfer_ta_global_polygon_quad_f(store_queue_ix, texture_address, uv, tsp_instruction_word::src_alpha_instr::one | tsp_instruction_word::dst_alpha_instr::zero | tsp_instruction_word::dst_select::secondary_accumulation_buffer);
+  store_queue_ix = transfer_ta_vertex_triangle(store_queue_ix,0, 0, 1, 0, 0, va_color,w, 0, 1, 1, 0, vb_color,w, h, 1, 1, 1, vc_color);
+  store_queue_ix = transfer_ta_vertex_triangle(store_queue_ix,0, 0, 1, 0, 0, va_color,0, h, 1, 0, 1, vb_color,w, h, 1, 1, 1, vc_color);
+
+  // DST = 1
+  store_queue_ix = transfer_ta_global_polygon_quad_f(store_queue_ix, texture_address, uv, tsp_instruction_word::src_alpha_instr::one | tsp_instruction_word::dst_alpha_instr::zero, false);
+  store_queue_ix = transfer_ta_vertex_triangle(store_queue_ix,0, 0, 1, 0, 0, va_color,w, 0, 1, 1, 0, vb_color,w, h, 1, 1, 1, vc_color);
+  store_queue_ix = transfer_ta_vertex_triangle(store_queue_ix,0, 0, 1, 0, 0, va_color,0, h, 1, 0, 1, vb_color,w, h, 1, 1, 1, vc_color);
+
+  // // DST = 0 * ACUM + [DST:1]*(1 - ACUM) = 1 - ACUM = 1 - COL
+  store_queue_ix = transfer_ta_global_polygon_quad_f(store_queue_ix, texture_address, uv, tsp_instruction_word::src_alpha_instr::zero | tsp_instruction_word::dst_alpha_instr::inverse_other_color | tsp_instruction_word::src_select::secondary_accumulation_buffer, false);
+  store_queue_ix = transfer_ta_vertex_triangle(store_queue_ix,0, 0, 1, 0, 0, va_color,w, 0, 1, 1, 0, vb_color,w, h, 1, 1, 1, vc_color);
+  store_queue_ix = transfer_ta_vertex_triangle(store_queue_ix,0, 0, 1, 0, 0, va_color,0, h, 1, 0, 1, vb_color,w, h, 1, 1, 1, vc_color);
+
+  // DST = (1-COL) * DST + 0 * SRC
+  store_queue_ix = transfer_ta_global_polygon_quad_f(store_queue_ix, texture_address, uv, tsp_instruction_word::src_alpha_instr::zero | tsp_instruction_word::dst_alpha_instr::inverse_other_color);
+  store_queue_ix = transfer_ta_vertex_triangle(store_queue_ix,0, 0, 1, 0, 0, va_color,w, 0, 1, 1, 0, vb_color,w, h, 1, 1, 1, vc_color);
+  store_queue_ix = transfer_ta_vertex_triangle(store_queue_ix,0, 0, 1, 0, 0, va_color,0, h, 1, 0, 1, vb_color,w, h, 1, 1, 1, vc_color);
+  
+  va_color = 0xF0F0F0F0;
+  vb_color = 0xF0F0F0F0;
+  vc_color = 0xF0F0F0F0;
+  // // DST =  1 * DST + (DST) * SRC(=1)
+  store_queue_ix = transfer_ta_global_polygon_quad_f(store_queue_ix, texture_address, uv, tsp_instruction_word::src_alpha_instr::other_color | tsp_instruction_word::dst_alpha_instr::one, false);
+  store_queue_ix = transfer_ta_vertex_triangle(store_queue_ix,0, 0, 1, 0, 0, va_color,w, 0, 1, 1, 0, vb_color,w, h, 1, 1, 1, vc_color);
+  store_queue_ix = transfer_ta_vertex_triangle(store_queue_ix,0, 0, 1, 0, 0, va_color,0, h, 1, 0, 1, vb_color,w, h, 1, 1, 1, vc_color);
+
+  va_color = 0xFFFFFFFF;
+  vb_color = 0xFFFFFFFF;
+  vc_color = 0xFFFFFFFF;
+
+  // // DST = 0 * DST + (1-DST) * 1
+  store_queue_ix = transfer_ta_global_polygon_quad_f(store_queue_ix, texture_address, uv, tsp_instruction_word::src_alpha_instr::inverse_other_color | tsp_instruction_word::dst_alpha_instr::zero, false);
+  store_queue_ix = transfer_ta_vertex_triangle(store_queue_ix,0, 0, 1, 0, 0, va_color,w, 0, 1, 1, 0, vb_color,w, h, 1, 1, 1, vc_color);
+  store_queue_ix = transfer_ta_vertex_triangle(store_queue_ix,0, 0, 1, 0, 0, va_color,0, h, 1, 0, 1, vb_color,w, h, 1, 1, 1, vc_color);
+
+  store_queue_ix = transfer_ta_global_end_of_list(store_queue_ix);
+}
+
+void transfer_ta_quad_dual(uint8_t shinniness, float w, float h, uint32_t texture_address, uint32_t uv, uint32_t texture_address2, uint32_t uv2)
+{
+  {
+    using namespace sh7091;
+    using sh7091::sh7091;
+
+    // set the store queue destination address to the TA Polygon Converter FIFO
+    sh7091.CCN.QACR0 = sh7091::ccn::qacr0::address(ta_fifo_polygon_converter);
+    sh7091.CCN.QACR1 = sh7091::ccn::qacr1::address(ta_fifo_polygon_converter);
+  }
+
+  uint32_t store_queue_ix = 0;
+
+  // vertex color is irrelevant in "decal" mode
+  uint32_t va_color = 0xCfCfCfCf;
+  uint32_t vb_color = 0xCfCfCfCf;
+  uint32_t vc_color = 0xCfCfCfCf;
+
+  va_color = 0xFFFFFFFF;
+  vb_color = va_color;
+  vc_color = va_color;
+
+  float ox = 16;
+  float oy = 12;
+
+  store_queue_ix = transfer_ta_global_polygon_quad2(store_queue_ix, texture_address2, uv2);
+
+  store_queue_ix = transfer_ta_vertex_triangle(store_queue_ix,
+                                                -ox, -oy, 1, 0, 0, va_color,
+                                                w+ox, -oy, 1, 1, 0, vb_color,
+                                                w+ox, h+oy, 1, 1, 1, vc_color);
+                                                
+  store_queue_ix = transfer_ta_vertex_triangle(store_queue_ix,
+                                                -ox, -oy, 1, 0, 0, va_color,
+                                                -ox, h+oy, 1, 0, 1, vb_color,
+                                                w+ox, h+oy, 1, 1, 1, vc_color);
+
+  // store_queue_ix = transfer_ta_global_polygon_quad3(store_queue_ix, texture_address2, uv2);
+  // store_queue_ix = transfer_ta_vertex_triangle(store_queue_ix,
+  //                                               -ox, -oy, 1, 0, 0, va_color,
+  //                                               w+ox, -oy, 1, 1, 0, vb_color,
+  //                                               w+ox, h+oy, 1, 1, 1, vc_color);
+                                                
+  // store_queue_ix = transfer_ta_vertex_triangle(store_queue_ix,
+  //                                               -ox, -oy, 1, 0, 0, va_color,
+  //                                               -ox, h+oy, 1, 0, 1, vb_color,
+  //                                               w+ox, h+oy, 1, 1, 1, vc_color);
+
+  // store_queue_ix = transfer_ta_global_polygon_quad3(store_queue_ix, texture_address2, uv2);
+  // store_queue_ix = transfer_ta_vertex_triangle(store_queue_ix,
+  //                                               -ox, -oy, 1, 0, 0, va_color,
+  //                                               w+ox, -oy, 1, 1, 0, vb_color,
+  //                                               w+ox, h+oy, 1, 1, 1, vc_color);
+                                                
+  // store_queue_ix = transfer_ta_vertex_triangle(store_queue_ix,
+  //                                               -ox, -oy, 1, 0, 0, va_color,
+  //                                               -ox, h+oy, 1, 0, 1, vb_color,
+  //                                               w+ox, h+oy, 1, 1, 1, vc_color);
+
+  store_queue_ix = transfer_ta_global_polygon_quad0(store_queue_ix, texture_address, uv);
+
+  va_color = 0xFFFFFFFF; // (shinniness << 24) | (shinniness << 16) | (shinniness << 8) | (shinniness << 0);
+  vb_color = va_color;
+  vc_color = va_color;
+
+  store_queue_ix = transfer_ta_vertex_triangle(store_queue_ix,
+                                                0, 0, 1, 0, 0, va_color,
+                                                w, 0, 1, 1, 0, vb_color,
+                                                w, h, 1, 1, 1, vc_color);
+                                                
+  store_queue_ix = transfer_ta_vertex_triangle(store_queue_ix,
+                                                0, 0, 1, 0, 0, va_color,
+                                                0, h, 1, 0, 1, vb_color,
+                                                w, h, 1, 1, 1, vc_color);
+
+  store_queue_ix = transfer_ta_global_end_of_list(store_queue_ix);
+}
+
+void transfer_ta_quad_dual2(uint8_t shinniness, float w, float h, uint32_t texture_address2a, uint32_t texture_address2b, uint32_t texture_address2c, uint32_t texture_address2d, uint32_t texture_address2, uint32_t uv2)
+{
+  using namespace holly::core::parameter;
+
+  uint32_t uv = tsp_instruction_word::texture_u_size::_128 | tsp_instruction_word::texture_v_size::_128;
+  {
+    using namespace sh7091;
+    using sh7091::sh7091;
+
+    // set the store queue destination address to the TA Polygon Converter FIFO
+    sh7091.CCN.QACR0 = sh7091::ccn::qacr0::address(ta_fifo_polygon_converter);
+    sh7091.CCN.QACR1 = sh7091::ccn::qacr1::address(ta_fifo_polygon_converter);
+  }
+
+  uint32_t store_queue_ix = 0;
+
+  // vertex color is irrelevant in "decal" mode
+  uint32_t va_color = 0xCfCfCfCf;
+  uint32_t vb_color = 0xCfCfCfCf;
+  uint32_t vc_color = 0xCfCfCfCf;
+
+  va_color = 0xFFFFFFFF;
+  vb_color = va_color;
+  vc_color = va_color;
+
+  float ox = 16;
+  float oy = 12;
+
+  store_queue_ix = transfer_ta_global_polygon_quad2(store_queue_ix, texture_address2, uv2);
+
+  store_queue_ix = transfer_ta_vertex_triangle(store_queue_ix,
+                                                -ox, -oy, 1, 0, 0, va_color,
+                                                w+ox, -oy, 1, 1, 0, vb_color,
+                                                w+ox, h+oy, 1, 1, 1, vc_color);
+                                                
+  store_queue_ix = transfer_ta_vertex_triangle(store_queue_ix,
+                                                -ox, -oy, 1, 0, 0, va_color,
+                                                -ox, h+oy, 1, 0, 1, vb_color,
+                                                w+ox, h+oy, 1, 1, 1, vc_color);
+
+  store_queue_ix = transfer_ta_global_polygon_quad3(store_queue_ix, texture_address2, uv2);
+  store_queue_ix = transfer_ta_vertex_triangle(store_queue_ix,
+                                                -ox, -oy, 1, 0, 0, va_color,
+                                                w+ox, -oy, 1, 1, 0, vb_color,
+                                                w+ox, h+oy, 1, 1, 1, vc_color);
+                                                
+  store_queue_ix = transfer_ta_vertex_triangle(store_queue_ix,
+                                                -ox, -oy, 1, 0, 0, va_color,
+                                                -ox, h+oy, 1, 0, 1, vb_color,
+                                                w+ox, h+oy, 1, 1, 1, vc_color);
+
+  va_color = 0xFFFFFFFF; // (shinniness << 24) | (shinniness << 16) | (shinniness << 8) | (shinniness << 0);
+  vb_color = va_color;
+  vc_color = va_color;
+
+  uint32_t addys[] = { texture_address2a, texture_address2b, texture_address2c, texture_address2d };
+  int addy = 0;
+
+    for (float sy=0; sy < h; sy += h/2) {
+      for (float sx=0; sx < w; sx += w/2) {
+        store_queue_ix = transfer_ta_global_polygon_quad1(store_queue_ix, addys[addy++], uv);
+
+        store_queue_ix = transfer_ta_vertex_triangle(store_queue_ix,
+                                                  sx, sy, 1, sx/w, sy/h, va_color,
+                                                  sx + w/2, sy, 1, 2*sx/w, sy/h, vb_color,
+                                                  sx + w/2, sy + h/2, 1, 2*sx/w, 2*sy/h, vc_color);
+                                                  
+        store_queue_ix = transfer_ta_vertex_triangle(store_queue_ix,
+                                                      sx, sy, 1, sx/w, sy/h, va_color,
+                                                      sx, sy + h/2, 1, sx/w, 2*sy/h, vb_color,
+                                                      sx + w/2, sy + h/2, 1, 2*sx/w, 2*sy/h, vc_color);
+
+        store_queue_ix = transfer_ta_global_end_of_list(store_queue_ix);
+      }  
+    }
+}
+
+volatile uint32_t opaqs = 0;
+volatile uint32_t trans = 0;
+volatile uint32_t puncht = 0;
+volatile uint32_t renders = 0;
+
+void int_handler(uint32_t code, void *data) {
+  // printf("IRQ: %ld\n", code);
+  if (code == ASIC_EVT_PVR_OPAQUEDONE) {
+    opaqs = opaqs + 1;
+  }
+  if (code == ASIC_EVT_PVR_TRANSDONE) {
+    trans = trans + 1;
+  }
+  if (code == ASIC_EVT_PVR_PTDONE) {
+    puncht = puncht + 1;
+  }
+  if (code == ASIC_EVT_PVR_RENDERDONE_TSP) {
+    renders = renders + 1;
+  }
+}
+
+void twiddle_128(uint32_t in, uint32_t out) {
+  using namespace holly;
+  using holly::holly;
+  using namespace holly::core;
+
+  region_array::list_block_size list_block_size = {
+    .opaque = 8 * 4,
+  };
+
+   region_array::list_block_size list_block_size2 = {
+    .translucent = 8 * 4,
+  };
+
+  // twiddle step 1 to 128x128
+  {
+    holly.TA_GLOB_TILE_CLIP = ta_glob_tile_clip::tile_y_num((128/32) - 1)
+                          | ta_glob_tile_clip::tile_x_num((128/32) - 1);
+
+    auto v = opaqs;
+    holly.TA_LIST_INIT = ta_list_init::list_init;
+    (void)holly.TA_LIST_INIT;
+
+    using namespace holly::core::parameter;
+    transfer_ta_quad(128, 128, in, tsp_instruction_word::texture_u_size::_128 | tsp_instruction_word::texture_v_size::_128, false);
+
+    // Wait for TA
+    { 
+      while (opaqs == v);
+    }
+
+    // FB_W_SOF1 is the (texture memory-relative) address of the framebuffer that
+    // will be written to when a tile is rendered/flushed.
+    holly.FB_W_SOF1 = out | 0x1000000;
+    holly.FB_W_LINESTRIDE = 128 * 2 / 8;
+    holly.FB_X_CLIP = 0 | (127 << 16);
+    holly.FB_Y_CLIP = 0 | (127 << 16);
+    region_array::transfer(128/32, 128/32, list_block_size, region_array_start, object_list_start);
+
+    // start the actual render--the rendering process begins by interpreting the
+    // region array
+    v = renders;
+    holly.STARTRENDER = 1; // magic value to log
+    (void)holly.STARTRENDER;
+
+    { 
+      while (renders == v);
+    }
+  }
+
+      // twiddle step 2 to 128x128
+  {
+    holly.TA_GLOB_TILE_CLIP = ta_glob_tile_clip::tile_y_num((128/32) - 1)
+                          | ta_glob_tile_clip::tile_x_num((128/32) - 1);
+
+    auto v = opaqs;
+    holly.TA_LIST_INIT = ta_list_init::list_init;
+    (void)holly.TA_LIST_INIT;
+
+    using namespace holly::core::parameter;
+    transfer_ta_quad(128, 128, out, tsp_instruction_word::texture_u_size::_128 | tsp_instruction_word::texture_v_size::_128, false);
+
+    // Wait for TA
+    { 
+      while (opaqs == v);
+    }
+
+    // FB_W_SOF1 is the (texture memory-relative) address of the framebuffer that
+    // will be written to when a tile is rendered/flushed.
+    holly.FB_W_SOF1 = in | 0x1000000;
+    holly.FB_W_LINESTRIDE = 128 * 2 / 8;
+    holly.FB_X_CLIP = 0 | (127 << 16);
+    holly.FB_Y_CLIP = 0 | (127 << 16);
+    region_array::transfer(128/32, 128/32, list_block_size, region_array_start, object_list_start);
+
+    // start the actual render--the rendering process begins by interpreting the
+    // region array
+    v = renders;
+    holly.STARTRENDER = 1;
+    (void)holly.STARTRENDER;
+
+    { 
+      while (renders == v);
+    }
+  }
+
+      // twiddle step 3 to 128x128
+  {
+    holly.TA_GLOB_TILE_CLIP = ta_glob_tile_clip::tile_y_num((128/32) - 1)
+                          | ta_glob_tile_clip::tile_x_num((128/32) - 1);
+
+    auto v = opaqs;
+    holly.TA_LIST_INIT = ta_list_init::list_init;
+    (void)holly.TA_LIST_INIT;
+
+    using namespace holly::core::parameter;
+    transfer_ta_quad(128, 128, in, tsp_instruction_word::texture_u_size::_128 | tsp_instruction_word::texture_v_size::_128, false);
+
+    // Wait for TA
+    { 
+      while (opaqs == v);
+    }
+
+    // FB_W_SOF1 is the (texture memory-relative) address of the framebuffer that
+    // will be written to when a tile is rendered/flushed.
+    holly.FB_W_SOF1 = out | 0x1000000;
+    holly.FB_W_LINESTRIDE = 128 * 2 / 8;
+    holly.FB_X_CLIP = 0 | (127 << 16);
+    holly.FB_Y_CLIP = 0 | (127 << 16);
+    region_array::transfer(128/32, 128/32, list_block_size, region_array_start, object_list_start);
+
+    // start the actual render--the rendering process begins by interpreting the
+    // region array
+    v = renders;
+    holly.STARTRENDER = 1;
+    (void)holly.STARTRENDER;
+
+    { 
+      while (renders == v);
+    }
+  }
+}
+
+void init_pvr() {
+	asic_evt_set_handler(ASIC_EVT_PVR_OPAQUEDONE, int_handler, NULL);
+    asic_evt_enable(ASIC_EVT_PVR_OPAQUEDONE, ASIC_IRQ_DEFAULT);
+    asic_evt_set_handler(ASIC_EVT_PVR_OPAQUEMODDONE, int_handler, NULL);
+    asic_evt_enable(ASIC_EVT_PVR_OPAQUEMODDONE, ASIC_IRQ_DEFAULT);
+    asic_evt_set_handler(ASIC_EVT_PVR_TRANSDONE, int_handler, NULL);
+    asic_evt_enable(ASIC_EVT_PVR_TRANSDONE, ASIC_IRQ_DEFAULT);
+    asic_evt_set_handler(ASIC_EVT_PVR_TRANSMODDONE, int_handler, NULL);
+    asic_evt_enable(ASIC_EVT_PVR_TRANSMODDONE, ASIC_IRQ_DEFAULT);
+    asic_evt_set_handler(ASIC_EVT_PVR_PTDONE, int_handler, NULL);
+    asic_evt_enable(ASIC_EVT_PVR_PTDONE, ASIC_IRQ_DEFAULT);
+    asic_evt_set_handler(ASIC_EVT_PVR_RENDERDONE_TSP, int_handler, NULL);
+    asic_evt_enable(ASIC_EVT_PVR_RENDERDONE_TSP, ASIC_IRQ_DEFAULT);
+
+
+	framebuffer_start       = 0x100000;
+  	isp_tsp_parameter_start = 0x400000;
+  	region_array_start      = 0x500000;
+  	object_list_start       = 0x000000;
+
+	// these addresses are in "64-bit" texture memory address space:
+  	rtt_start               = 0x600000;
+  	rtt_start_256           = rtt_start + 512 * 512 * 2;
+  	rtt_start_128           = rtt_start_256 + 256 * 256 * 2;
+  	rtt_start_128tw         = rtt_start_128 + 128 * 128 * 2;
+  	rtt_start_64            = rtt_start_128tw + 128 * 128 * 2;
+  	rtt_start_64sub         = rtt_start_64 + 64 * 64 * 2;
+  	rtt_start_32tonal       = rtt_start_64sub + 64 * 64 * 2;
+
+	// align up texture base
+	texture_start           = (rtt_start_32tonal + 511) & ~511;
+
+	alloc_init((void*)(texture_memory64 + texture_start), 8 * 1024 * 1024 - texture_start);
+
+	transfer_background_polygon(isp_tsp_parameter_start);
+
+
+	//////////////////////////////////////////////////////////////////////////////
+	// configure the TA
+	//////////////////////////////////////////////////////////////////////////////
+
+	using namespace holly;
+	using holly::holly;
+
+	holly.ISP_FEED_CFG |= isp_feed_cfg::pre_sort_mode;
+
+
+	// While CORE supports arbitrary-length object lists, the TA uses "object
+	// pointer blocks" as a memory allocation strategy. These fixed-length blocks
+	// can still have infinite length via "object pointer block links". This
+	// mechanism is illustrated in DCDBSysArc990907E.pdf page 188.
+	holly.TA_ALLOC_CTRL = ta_alloc_ctrl::opb_mode::increasing_addresses
+						| ta_alloc_ctrl::o_opb::_8x4byte;
+
+	// While building object lists, the TA contains an internal index (exposed as
+	// the read-only TA_ITP_CURRENT) for the next address that new ISP/TSP will be
+	// stored at. The initial value of this index is TA_ISP_BASE.
+
+	// reserve space in ISP/TSP parameters for the background parameter
+	using polygon = holly::core::parameter::isp_tsp_parameter<3>;
+	uint32_t ta_isp_base_offset = (sizeof (polygon)) * 1;
+
+	holly.TA_ISP_BASE = isp_tsp_parameter_start + ta_isp_base_offset;
+	holly.TA_ISP_LIMIT = isp_tsp_parameter_start + 0x100000;
+
+	// Similarly, the TA also contains, for up to 600 tiles, an internal index for
+	// the next address that an object list entry will be stored for each
+	// tile. These internal indicies are partially exposed via the read-only
+	// TA_OL_POINTERS.
+	holly.TA_OL_BASE = object_list_start;
+
+	// TA_OL_LIMIT, DCDBSysArc990907E.pdf page 385:
+	//
+	// >   Because the TA may automatically store data in the address that is
+	// >   specified by this register, it must not be used for other data.  For
+	// >   example, the address specified here must not be the same as the address
+	// >   in the TA_ISP_BASE register.
+	holly.TA_OL_LIMIT = object_list_start + 0x100000 - 32;
+
+	//////////////////////////////////////////////////////////////////////////////
+	// configure CORE
+	//////////////////////////////////////////////////////////////////////////////
+
+	// REGION_BASE is the (texture memory-relative) address of the region array.
+	holly.REGION_BASE = region_array_start;
+
+	// PARAM_BASE is the (texture memory-relative) address of ISP/TSP parameters.
+	// Anything that references an ISP/TSP parameter does so relative to this
+	// address (and not relative to the beginning of texture memory).
+	holly.PARAM_BASE = isp_tsp_parameter_start;
+
+	// Set tile fmt to v2
+	holly.FPU_PARAM_CFG |= 1 << 21;
+
+	// Set the offset of the background ISP/TSP parameter, relative to PARAM_BASE
+	// SKIP is related to the size of each vertex
+	uint32_t background_offset = 0;
+
+	holly.ISP_BACKGND_T = isp_backgnd_t::tag_address(background_offset / 4)
+						| isp_backgnd_t::tag_offset(0)
+						| isp_backgnd_t::skip(1);
+
+	holly.FB_R_CTRL = (holly.FB_R_CTRL & ~ (3 << 2)) | (1 << 2);
+	holly.FB_R_SIZE = (1 << 20) | (479 << 10) | (319 << 0);
+	// without waiting for rendering to actually complete, immediately display the
+	// framebuffer.
+	holly.FB_R_SOF1 = framebuffer_start;
+
+	// Make sure interrupt flags are clear
+	// *(volatile uint32_t*)HOLLY_NRM_INTSTAT = HOLLY_TA_END;
+	// *(volatile uint32_t*)HOLLY_NRM_INTSTAT = HOLLY_RENDER_END;
+
+	holly.HALF_OFFSET = 7;
+}
+
+void render_scene(std::function<void(uint32_t, uint32_t)> render_function) {
+	
+	// printf("Render scene\n");
+	using namespace holly;
+	using namespace holly::core;
+	using holly::holly;
+
+    // Dither On for initial rtt
+    holly.FB_W_CTRL = ( 0 << 16 ) | ( 0 << 8 ) | (1 << 3) | 0x1;
+
+    //////////////////////////////////////////////////////////////////////////////
+    // wait for vertical synchronization
+    //////////////////////////////////////////////////////////////////////////////
+
+    // while (!(spg_status::vsync(holly.SPG_STATUS)));
+    // while (spg_status::vsync(holly.SPG_STATUS));
+
+
+    holly.TA_ALLOC_CTRL = ta_alloc_ctrl::opb_mode::increasing_addresses
+                      | ta_alloc_ctrl::o_opb::_8x4byte;
+
+    //////////////////////////////////////////////////////////////////////////////
+    // transfer cube to texture memory via the TA polygon converter FIFO
+    //////////////////////////////////////////////////////////////////////////////
+
+    holly.TA_GLOB_TILE_CLIP = ta_glob_tile_clip::tile_y_num((480/32) - 1)
+                          | ta_glob_tile_clip::tile_x_num((512/32) - 1);
+
+
+    auto v = puncht;
+    holly.TA_LIST_INIT = ta_list_init::list_init;
+    (void)holly.TA_LIST_INIT;
+
+	render_function(512, 480);
+    // transfer_ta_cube(1.f, texture_start);
+
+    // printf("Waiting for TA0\n");
+    // Wait for TA
+    { 
+      while (puncht == v);
+    }
+
+    holly.FB_W_SOF1 = rtt_start | 0x1000000;
+    holly.FB_W_LINESTRIDE = 512 * 2 / 8;
+    holly.FB_X_CLIP = 0 | (511 << 16);
+    holly.FB_Y_CLIP = 0 | (479 << 16);
+    region_array::transfer(512/32, 480/32, list_block_size, region_array_start, object_list_start);
+    
+    v = renders;
+    holly.STARTRENDER = 1;
+    (void)holly.STARTRENDER;
+
+    // printf("Waiting for CORE0\n");
+    { 
+      while (renders == v);
+    }
+}
+
+void hdr_postfx() {
+	using namespace holly;
+	using namespace holly::core;
+	using holly::holly;
+
+    // printf("STEP1\n");
+    // downsample to 256x256
+    {
+      holly.TA_GLOB_TILE_CLIP = ta_glob_tile_clip::tile_y_num((256/32) - 1)
+                            | ta_glob_tile_clip::tile_x_num((256/32) - 1);
+
+      auto v = opaqs;
+      holly.TA_LIST_INIT = ta_list_init::list_init;
+      (void)holly.TA_LIST_INIT;
+
+      using namespace holly::core::parameter;
+      transfer_ta_quad(256, 256, rtt_start, tsp_instruction_word::texture_u_size::_512 | tsp_instruction_word::texture_v_size::_512);
+
+      // Wait for TA
+      { 
+        while (opaqs == v);
+      }
+
+      // FB_W_SOF1 is the (texture memory-relative) address of the framebuffer that
+      // will be written to when a tile is rendered/flushed.
+      holly.FB_W_SOF1 = rtt_start_256 | 0x1000000;
+      holly.FB_W_LINESTRIDE = 256 * 2 / 8;
+      holly.FB_X_CLIP = 0 | (255 << 16);
+      holly.FB_Y_CLIP = 0 | (255 << 16);
+      region_array::transfer(256/32, 256/32, list_block_size, region_array_start, object_list_start);
+
+      // start the actual render--the rendering process begins by interpreting the
+      // region array
+      v = renders;
+      holly.STARTRENDER = 1;
+      (void)holly.STARTRENDER;
+
+      { 
+        while (renders == v);
+      }
+    }
+
+    // printf("STEP2\n");
+    // downsample to 128x128
+    {
+      holly.TA_GLOB_TILE_CLIP = ta_glob_tile_clip::tile_y_num((128/32) - 1)
+                            | ta_glob_tile_clip::tile_x_num((128/32) - 1);
+
+      
+      auto v = opaqs;
+      holly.TA_LIST_INIT = ta_list_init::list_init;
+      (void)holly.TA_LIST_INIT;
+
+      using namespace holly::core::parameter;
+      transfer_ta_quad(128, 128, rtt_start_256, tsp_instruction_word::texture_u_size::_256 | tsp_instruction_word::texture_v_size::_256);
+
+      // Wait for TA
+      { 
+        while (opaqs == v);
+      }
+
+      // FB_W_SOF1 is the (texture memory-relative) address of the framebuffer that
+      // will be written to when a tile is rendered/flushed.
+      holly.FB_W_SOF1 = rtt_start_128 | 0x1000000;
+      holly.FB_W_LINESTRIDE = 128 * 2 / 8;
+      holly.FB_X_CLIP = 0 | (127 << 16);
+      holly.FB_Y_CLIP = 0 | (127 << 16);
+      region_array::transfer(128/32, 128/32, list_block_size, region_array_start, object_list_start);
+
+      // start the actual render--the rendering process begins by interpreting the
+      // region array
+      v = renders;
+      holly.STARTRENDER = 1;
+      (void)holly.STARTRENDER;
+
+      { 
+        while (renders == v);
+      }
+    }
+
+
+    // printf("STEP3\n");
+    // downsample to 64x64
+    {
+      holly.TA_GLOB_TILE_CLIP = ta_glob_tile_clip::tile_y_num((64/32) - 1)
+                            | ta_glob_tile_clip::tile_x_num((64/32) - 1);
+
+      auto v = opaqs;
+      holly.TA_LIST_INIT = ta_list_init::list_init;
+      (void)holly.TA_LIST_INIT;
+
+      using namespace holly::core::parameter;
+      transfer_ta_quad(64, 64, rtt_start_128, tsp_instruction_word::texture_u_size::_128 | tsp_instruction_word::texture_v_size::_128);
+
+      // Wait for TA
+      { 
+        while (opaqs == v);
+      }
+
+      // FB_W_SOF1 is the (texture memory-relative) address of the framebuffer that
+      // will be written to when a tile is rendered/flushed.
+      holly.FB_W_SOF1 = rtt_start_64 | 0x1000000;
+      holly.FB_W_LINESTRIDE = 64 * 2 / 8;
+      holly.FB_X_CLIP = 0 | (63 << 16);
+      holly.FB_Y_CLIP = 0 | (63 << 16);
+      region_array::transfer(64/32, 64/32, list_block_size, region_array_start, object_list_start);
+
+      // start the actual render--the rendering process begins by interpreting the
+      // region array
+      v = renders;
+      holly.STARTRENDER = 1;
+      (void)holly.STARTRENDER;
+
+      { 
+        while (renders == v);
+      }
+    }
+
+    // downsample to 32x32 for tone map
+    {
+      holly.TA_GLOB_TILE_CLIP = ta_glob_tile_clip::tile_y_num((32/32) - 1)
+                            | ta_glob_tile_clip::tile_x_num((32/32) - 1);
+
+      auto v = opaqs;
+      holly.TA_LIST_INIT = ta_list_init::list_init;
+      (void)holly.TA_LIST_INIT;
+
+      using namespace holly::core::parameter;
+      transfer_ta_quad(32, 32, rtt_start_64, tsp_instruction_word::texture_u_size::_64 | tsp_instruction_word::texture_v_size::_64);
+
+      // Wait for TA
+      { 
+        while (opaqs == v);
+      }
+
+      // FB_W_SOF1 is the (texture memory-relative) address of the framebuffer that
+      // will be written to when a tile is rendered/flushed.
+      holly.FB_W_SOF1 = rtt_start_32tonal | 0x1000000;
+      holly.FB_W_LINESTRIDE = 32 * 2 / 8;
+      holly.FB_X_CLIP = 0 | (31 << 16);
+      holly.FB_Y_CLIP = 0 | (31 << 16);
+      region_array::transfer(32/32, 32/32, list_block_size, region_array_start, object_list_start);
+
+      // start the actual render--the rendering process begins by interpreting the
+      // region array
+      v = renders;
+      holly.STARTRENDER = 1;
+      (void)holly.STARTRENDER;
+
+      { 
+        while (renders == v);
+      }
+
+      // fast copy to cpu memory for tone mapping
+      auto* src = (volatile double*)(texture_memory64 + rtt_start_32tonal);
+      auto* dst = (volatile double*)tonal_buffer;
+      for (int i = 0; i < (32 * 32 * 2) / 8; i++) {
+        dst[i] = src[i];
+      }
+
+      // do tone mapping
+      uint32_t totalintensity = 0;
+      uint16_t histogram[33] = { 0 };
+      for (int y = 0; y < 32; y++) {
+        for (int x = 0; x < 32; x++) {
+          uint16_t rgb565 = tonal_buffer[y * 32 + x];
+          auto intensity = (((rgb565 >> 11) & 0x1F) + ((rgb565 >> 6) & 0x1F) + (rgb565 & 0x1F)) / 3;
+          histogram[intensity]++;
+          totalintensity += intensity;
+        }
+      }
+
+    //   printf("Histogram:\n");
+      // try to linearize the histogram to 45 dsegree slope
+      int32_t histdiff = 0;
+      for (int i = 0; i < 33; i++) {
+        histdiff += histogram[i] - (32 * 32) / 32 / 2;
+        // printf(" %d\n", histogram[i]);
+      }
+
+      int32_t underblown = 0;
+      for (int i = 0; i < 8; i++)
+        underblown += histogram[i];
+      int32_t overblown = 0;
+      for (int i = 16; i < 33; i++)
+        overblown += histogram[i];
+
+      // printf("Underblown: %d, Overblown: %d\n", underblown, overblown);
+
+      float blown_direction = (float)(overblown - underblown + 128) / 1024.f;
+      
+      float midpoint = (float)histdiff / (32.0f * 32.0f);
+      
+      auto averageint = (float)totalintensity / (32 * 32) / 15;
+      
+      float tonal_shift = 0.f;
+
+      if (false) {
+        tonal_shift = (0.14f - averageint) * 4.0f;
+      } else if (false) {
+        tonal_shift = (midpoint - 0.4f)* 7.0f;
+      } else {
+        tonal_shift = -(blown_direction + 0.8f) * 2;
+      }
+
+      float target_tonal_offset = tonal_offset + tonal_shift;
+
+      printf("Avg histdiff %ld, Intensity: %f, midpoint %f, blown_direction: %f, Tonal Shift: %f, Target Tonal Offset: %f, Tonal Offset: %f\n", histdiff, averageint, midpoint, blown_direction, tonal_shift, target_tonal_offset, tonal_offset);
+      
+      tonal_offset = tonal_offset * 0.9f + target_tonal_offset * 0.1f;
+	  tonal_multiplier = pow(2.0f, tonal_offset);
+    }
+
+    // Iterative Downsamples aren't dithered
+    holly.FB_W_CTRL = ( 0 << 16 ) | ( 0 << 8 ) | (0 << 3) | 0x1;
+
+
+    // printf("STEP4\n");
+    // upsample to 128x128
+    {
+      holly.TA_GLOB_TILE_CLIP = ta_glob_tile_clip::tile_y_num((128/32) - 1)
+                            | ta_glob_tile_clip::tile_x_num((128/32) - 1);
+
+      auto v = opaqs;
+      holly.TA_LIST_INIT = ta_list_init::list_init;
+      (void)holly.TA_LIST_INIT;
+
+      using namespace holly::core::parameter;
+      transfer_ta_quad(128, 128, rtt_start_64, tsp_instruction_word::texture_u_size::_64 | tsp_instruction_word::texture_v_size::_64);
+
+      // Wait for TA
+      { 
+        while (opaqs == v);
+      }
+
+      // FB_W_SOF1 is the (texture memory-relative) address of the framebuffer that
+      // will be written to when a tile is rendered/flushed.
+      holly.FB_W_SOF1 = rtt_start_128 | 0x1000000;
+      holly.FB_W_LINESTRIDE = 128 * 2 / 8;
+      holly.FB_X_CLIP = 0 | (127 << 16);
+      holly.FB_Y_CLIP = 0 | (127 << 16);
+      region_array::transfer(128/32, 128/32, list_block_size, region_array_start, object_list_start);
+
+      // start the actual render--the rendering process begins by interpreting the
+      // region array
+      v = renders;
+      
+      holly.STARTRENDER = 1;
+      (void)holly.STARTRENDER;
+
+      { 
+        while (renders == v);
+      }
+    }
+
+    // printf("STEP5\n");
+    // downsample to 64x64
+    {
+      holly.TA_GLOB_TILE_CLIP = ta_glob_tile_clip::tile_y_num((64/32) - 1)
+                            | ta_glob_tile_clip::tile_x_num((64/32) - 1);
+
+      auto v = opaqs;
+      holly.TA_LIST_INIT = ta_list_init::list_init;
+      (void)holly.TA_LIST_INIT;
+
+      using namespace holly::core::parameter;
+      transfer_ta_quad(64, 64, rtt_start_128, tsp_instruction_word::texture_u_size::_128 | tsp_instruction_word::texture_v_size::_128);
+
+      // Wait for TA
+      { 
+        while (opaqs == v);
+      }
+
+      // FB_W_SOF1 is the (texture memory-relative) address of the framebuffer that
+      // will be written to when a tile is rendered/flushed.
+      holly.FB_W_SOF1 = rtt_start_64 | 0x1000000;
+      holly.FB_W_LINESTRIDE = 64 * 2 / 8;
+      holly.FB_X_CLIP = 0 | (63 << 16);
+      holly.FB_Y_CLIP = 0 | (63 << 16);
+      region_array::transfer(64/32, 64/32, list_block_size, region_array_start, object_list_start);
+
+      // start the actual render--the rendering process begins by interpreting the
+      // region array
+      v = renders;
+      holly.STARTRENDER = 1;
+      (void)holly.STARTRENDER;
+
+      { 
+        while (renders == v);
+      }
+    }
+
+    // printf("STEP6\n");
+    // upsample to 128x128
+    {
+      holly.TA_GLOB_TILE_CLIP = ta_glob_tile_clip::tile_y_num((128/32) - 1)
+                            | ta_glob_tile_clip::tile_x_num((128/32) - 1);
+
+      auto v = opaqs;
+      holly.TA_LIST_INIT = ta_list_init::list_init;
+      (void)holly.TA_LIST_INIT;
+
+      using namespace holly::core::parameter;
+      transfer_ta_quad(128, 128, rtt_start_64, tsp_instruction_word::texture_u_size::_64 | tsp_instruction_word::texture_v_size::_64);
+
+      // Wait for TA
+      { 
+        while (opaqs == v);
+      }
+
+      // FB_W_SOF1 is the (texture memory-relative) address of the framebuffer that
+      // will be written to when a tile is rendered/flushed.
+      holly.FB_W_SOF1 = rtt_start_128 | 0x1000000;
+      holly.FB_W_LINESTRIDE = 128 * 2 / 8;
+      holly.FB_X_CLIP = 0 | (127 << 16);
+      holly.FB_Y_CLIP = 0 | (127 << 16);
+      region_array::transfer(128/32, 128/32, list_block_size, region_array_start, object_list_start);
+
+      // start the actual render--the rendering process begins by interpreting the
+      // region array
+      v = renders;
+      holly.STARTRENDER = 1;
+      (void)holly.STARTRENDER;
+
+      { 
+        while (renders == v);
+      }
+    }
+
+    // printf("STEP7\n");
+    // downsample to 64x64
+    {
+      holly.TA_GLOB_TILE_CLIP = ta_glob_tile_clip::tile_y_num((64/32) - 1)
+                            | ta_glob_tile_clip::tile_x_num((64/32) - 1);
+
+      auto v = opaqs;
+      holly.TA_LIST_INIT = ta_list_init::list_init;
+      (void)holly.TA_LIST_INIT;
+
+      using namespace holly::core::parameter;
+      transfer_ta_quad(64, 64, rtt_start_128, tsp_instruction_word::texture_u_size::_128 | tsp_instruction_word::texture_v_size::_128);
+
+      // Wait for TA
+      { 
+        while (opaqs == v);
+      }
+
+      // FB_W_SOF1 is the (texture memory-relative) address of the framebuffer that
+      // will be written to when a tile is rendered/flushed.
+      holly.FB_W_SOF1 = rtt_start_64 | 0x1000000;
+      holly.FB_W_LINESTRIDE = 64 * 2 / 8;
+      holly.FB_X_CLIP = 0 | (63 << 16);
+      holly.FB_Y_CLIP = 0 | (63 << 16);
+      region_array::transfer(64/32, 64/32, list_block_size, region_array_start, object_list_start);
+
+      // start the actual render--the rendering process begins by interpreting the
+      // region array
+      v = renders;
+      holly.STARTRENDER = 1;
+      (void)holly.STARTRENDER;
+
+      { 
+        while (renders == v);
+      }
+    }
+
+    // Substract 128 and rescale to 255
+    {
+      holly.TA_ALLOC_CTRL = ta_alloc_ctrl::opb_mode::increasing_addresses
+                      | ta_alloc_ctrl::t_opb::_8x4byte;
+
+      holly.TA_GLOB_TILE_CLIP = ta_glob_tile_clip::tile_y_num((64/32) - 1)
+                            | ta_glob_tile_clip::tile_x_num((64/32) - 1);
+
+      auto v = trans;
+      holly.TA_LIST_INIT = ta_list_init::list_init;
+      (void)holly.TA_LIST_INIT;
+
+      using namespace holly::core::parameter;
+      transfer_ta_quad_sub(64, 64, rtt_start_64, tsp_instruction_word::texture_u_size::_64 | tsp_instruction_word::texture_v_size::_64);
+      // transfer_ta_quad(64, 64, rtt_start_64, tsp_instruction_word::texture_u_size::_64 | tsp_instruction_word::texture_v_size::_64);
+
+      // Wait for TA
+      { 
+        while (trans == v);
+      }
+
+      // FB_W_SOF1 is the (texture memory-relative) address of the framebuffer that
+      // will be written to when a tile is rendered/flushed.
+      holly.FB_W_SOF1 = rtt_start_64sub | 0x1000000;
+      holly.FB_W_LINESTRIDE = 64 * 2 / 8;
+      holly.FB_X_CLIP = 0 | (63 << 16);
+      holly.FB_Y_CLIP = 0 | (63 << 16);
+      region_array::transfer(64/32, 64/32, list_block_size2, region_array_start, object_list_start);
+
+      // start the actual render--the rendering process begins by interpreting the
+      // region array
+      v = renders;
+      holly.STARTRENDER = 1;
+      (void)holly.STARTRENDER;
+
+      { 
+        while (renders == v);
+      }
+      holly.TA_ALLOC_CTRL = ta_alloc_ctrl::opb_mode::increasing_addresses
+                | ta_alloc_ctrl::o_opb::_8x4byte;
+    }
+
+   
+    // step7a
+    // upsample to 128x128
+    {
+      holly.TA_GLOB_TILE_CLIP = ta_glob_tile_clip::tile_y_num((128/32) - 1)
+                            | ta_glob_tile_clip::tile_x_num((128/32) - 1);
+
+      auto v = opaqs;
+      holly.TA_LIST_INIT = ta_list_init::list_init;
+      (void)holly.TA_LIST_INIT;
+
+      using namespace holly::core::parameter;
+      transfer_ta_quad(128, 128, rtt_start_64sub, tsp_instruction_word::texture_u_size::_64 | tsp_instruction_word::texture_v_size::_64);
+
+      // Wait for TA
+      { 
+        while (opaqs == v);
+      }
+
+      // FB_W_SOF1 is the (texture memory-relative) address of the framebuffer that
+      // will be written to when a tile is rendered/flushed.
+      holly.FB_W_SOF1 = rtt_start_128 | 0x1000000;
+      holly.FB_W_LINESTRIDE = 128 * 2 / 8;
+      holly.FB_X_CLIP = 0 | (127 << 16);
+      holly.FB_Y_CLIP = 0 | (127 << 16);
+      region_array::transfer(128/32, 128/32, list_block_size, region_array_start, object_list_start);
+
+      // start the actual render--the rendering process begins by interpreting the
+      // region array
+      v = renders;
+      holly.STARTRENDER = 1;
+      (void)holly.STARTRENDER;
+
+      { 
+        while (renders == v);
+      }
+    }
+
+    twiddle_128(rtt_start_128, rtt_start_128tw);
+
+    // printf("STEP8\n");
+    // final render pass
+    // Draw the quad
+
+    // Dither On for Final Render
+    holly.FB_W_CTRL = ( 0 << 16 ) | ( 0 << 8 ) | (1 << 3) | 0x1;
+
+    holly.TA_ALLOC_CTRL = ta_alloc_ctrl::opb_mode::increasing_addresses
+                      | ta_alloc_ctrl::t_opb::_8x4byte;
+
+    holly.TA_GLOB_TILE_CLIP = ta_glob_tile_clip::tile_y_num((480/32) - 1)
+                          | ta_glob_tile_clip::tile_x_num((640/32) - 1);
+
+    auto v = trans;
+    holly.TA_LIST_INIT = ta_list_init::list_init;
+    (void)holly.TA_LIST_INIT;
+
+    using namespace holly::core::parameter;
+	uint8_t shinnyiness = 255;
+    transfer_ta_quad_dual(shinnyiness, 640, 480, rtt_start_256, tsp_instruction_word::texture_u_size::_256 | tsp_instruction_word::texture_v_size::_256,
+                                    rtt_start_128tw, tsp_instruction_word::texture_u_size::_128 | tsp_instruction_word::texture_v_size::_128);
+
+    // Wait for TA
+    { 
+      while (trans == v);
+    }
+
+    // FB_W_SOF1 is the (texture memory-relative) address of the framebuffer that
+    // will be written to when a tile is rendered/flushed.
+    holly.FB_W_SOF1 = framebuffer_start;
+    holly.FB_W_LINESTRIDE = 640 * 2 / 8;
+    holly.FB_X_CLIP = 0 | (639 << 16);
+    holly.FB_Y_CLIP = 0 | (479 << 16);
+    region_array::transfer(640/32, 480/32, list_block_size2, region_array_start, object_list_start);
+
+    // start the actual render--the rendering process begins by interpreting the
+    // region array
+    v = renders;
+    holly.STARTRENDER = 1;
+    (void)holly.STARTRENDER;
+
+    { 
+      while (renders == v);
+    }
+
+    // printf("DONE\n");
+}
+
+static void pvr_prim_internal(const void* data, size_t size) {
+	struct SQBUF {
+		union {
+			uint32_t flags;
+			uint64_t data[4];
+			uint8_t data8[32];
+		};
+	};
+
+	SQBUF* sq = (SQBUF*)store_queue;
+
+	do {
+		*sq = *(const SQBUF*)data;
+		pref(sq);
+		sq++;
+		size -= sizeof(SQBUF);
+	} while (size != 0);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Game Logic
+////////////////////////////////////////////////////////////////////////////////
 
 #if defined(DC_SIM)
 #define STB_IMAGE_WRITE_IMPLEMENTATION
@@ -102,7 +1693,7 @@ static const float deg2rad = M_PI/180.0f;
 #else
 #define dcache_pref_block(x) do { } while (false)
 #define frsqrt(a) 				(1.0f/sqrtf(a))
-#define FLUSH_TA_DATA(src) do { pvr_dr_commit(src); } while(0)
+#define FLUSH_TA_DATA(src) do { pref(src); } while(0)
 
 #define mat_trans_single3_nomod(x_, y_, z_, x2, y2, z2) do { \
     vector_t tmp = { x_, y_, z_, 1.0f }; \
@@ -291,22 +1882,12 @@ void WriteOBJ(
     out.close();
 }
 
-static pvr_dr_state_t drState;
-
 using namespace native;
 
 #if !defined(DC_SIM)
 #include <kos.h>
 KOS_INIT_FLAGS(INIT_IRQ | INIT_CONTROLLER | INIT_CDROM | INIT_VMU);
 #endif
-
-static pvr_init_params_t pvr_params = {
-	.opb_sizes = {
-				PVR_BINSIZE_16, PVR_BINSIZE_0, PVR_BINSIZE_8, PVR_BINSIZE_0,
-				PVR_BINSIZE_8
-	},
-	.autosort_disabled = true
-};
 
 std::vector<texture_t*> textures;
 std::vector<material_t*> materials;
@@ -1706,7 +3287,12 @@ __attribute__ ((noinline)) void submitMeshletFallback(uint8_t* OCR, const int8_t
 		};
 	};
 
-	SQBUF* sq = (SQBUF*)pvr_dr_target(drState);
+	{
+		sh7091::sh7091.CCN.QACR0 = sh7091::ccn::qacr0::address(ta_fifo_polygon_converter);
+		sh7091::sh7091.CCN.QACR1 = sh7091::ccn::qacr1::address(ta_fifo_polygon_converter);
+	}
+
+	SQBUF* sq = (SQBUF*)store_queue;
 
 	static_assert(sizeof(SQBUF) == 32);
  
@@ -1718,10 +3304,10 @@ __attribute__ ((noinline)) void submitMeshletFallback(uint8_t* OCR, const int8_t
 		auto src = (SQBUF*)(OCR +  lookup_idx * 64);
 		src[0].flags = flags;
 		*sq = src[0];
-		pvr_dr_commit(sq);
+		pref(sq);
 		if (textured) {
 			*sq = src[1];
-			pvr_dr_commit(sq);
+			pref(sq);
 		}
 	} while(--indexCount);
 }
@@ -1931,7 +3517,7 @@ void leave_ocr_() {
 #if defined(DC_SH4)
 #define FLUSH_TA_DATA(src) do { __asm__ __volatile__("ocbwb @%0" : : "r" (src) : "memory"); } while(0)
 #else
-#define FLUSH_TA_DATA(src) do { pvr_dr_commit(src); } while(0)
+#define FLUSH_TA_DATA(src) do { pref(src); } while(0)
 #endif
 
 #if defined(DC_SH4)
@@ -1978,7 +3564,7 @@ void* interpolateAndSubmit(void* dst, const void* src1, const void* src2, uint32
 		v->uf32 = v1->uf32 + t * (v2->uf32 - v1->uf32);
 		v->vf32 = v1->vf32 + t * (v2->vf32 - v1->vf32);
 
-		pvr_dr_commit(v);
+		pref(v);
 		v ++;
 	}
 
@@ -2018,7 +3604,7 @@ void* interpolateAndSubmit(void* dst, const void* src1, const void* src2, uint32
 	(hasTexture ? sq2->g : sq3->g) = v1_g + t * (v2_g - v1_g);
 	(hasTexture ? sq2->b : sq3->b) = v1_b + t * (v2_b - v1_b);
 
-	pvr_dr_commit(hasTexture ? (void*)sq2 : (void*)sq3);
+	pref(hasTexture ? (void*)sq2 : (void*)sq3);
 
 	v++;
 	return v;
@@ -2037,7 +3623,12 @@ __attribute__ ((noinline)) void clipAndsubmitMeshlet(uint8_t* vertexData, const 
 
 	static_assert(sizeof(SQBUF) == 32);
 
-	SQBUF* sq = (SQBUF*)pvr_dr_target(drState);
+	{
+		sh7091::sh7091.CCN.QACR0 = sh7091::ccn::qacr0::address(ta_fifo_polygon_converter);
+		sh7091::sh7091.CCN.QACR1 = sh7091::ccn::qacr1::address(ta_fifo_polygon_converter);
+	}
+
+	SQBUF* sq = (SQBUF*)store_queue;
 
 	constexpr int8_t VERTEX = 0;
 	constexpr int8_t VERTEX_EOL = 0x80;
@@ -2185,7 +3776,12 @@ __attribute__ ((noinline)) void clipAndsubmitMeshletFallback(uint8_t* vertexData
 
 	static_assert(sizeof(SQBUF) == 32);
 
-	SQBUF* sq = (SQBUF*)pvr_dr_target(drState);
+	{
+		sh7091::sh7091.CCN.QACR0 = sh7091::ccn::qacr0::address(ta_fifo_polygon_converter);
+		sh7091::sh7091.CCN.QACR1 = sh7091::ccn::qacr1::address(ta_fifo_polygon_converter);
+	}
+
+	SQBUF* sq = (SQBUF*)store_queue;
 
 	constexpr int8_t VERTEX = 0;
 	constexpr int8_t VERTEX_EOL = 0x80;
@@ -2209,10 +3805,10 @@ __attribute__ ((noinline)) void clipAndsubmitMeshletFallback(uint8_t* vertexData
 			auto src = (SQBUF*) vpp[vid]; \
 			src[0].flags = eolf ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX; \
 			*sq = src[0]; \
-			pvr_dr_commit(sq); \
+			pref(sq); \
 			if (textured) { \
 				*sq = src[1]; \
-				pvr_dr_commit(sq); \
+				pref(sq); \
 			} \
 		} while(0)
 
@@ -2683,18 +4279,18 @@ void renderMesh(camera_t* cam, game_object_t* go) {
             );
         }
 
-        pvr_prim(&hdr, sizeof(hdr));
+        pvr_prim_internal(&hdr, sizeof(hdr));
 
         RGBAf residual, material;
         // Ambient Alpha ALWAYS = 1.0
         residual.alpha = go->materials[submesh_num]->color.alpha;
-        residual.red = ambLight.red * ambient * go->materials[submesh_num]->color.red + go->materials[submesh_num]->emission.red;
-        residual.green = ambLight.green * ambient * go->materials[submesh_num]->color.green + go->materials[submesh_num]->emission.green;
-        residual.blue = ambLight.blue * ambient * go->materials[submesh_num]->color.blue +  + go->materials[submesh_num]->emission.blue;
+        residual.red = tonal_multiplier * ambLight.red * ambient * go->materials[submesh_num]->color.red + tonal_multiplier * go->materials[submesh_num]->emission.red;
+        residual.green = tonal_multiplier * ambLight.green * ambient * go->materials[submesh_num]->color.green + tonal_multiplier * go->materials[submesh_num]->emission.green;
+        residual.blue = tonal_multiplier * ambLight.blue * ambient * go->materials[submesh_num]->color.blue +  + tonal_multiplier * go->materials[submesh_num]->emission.blue;
         material.alpha = go->materials[submesh_num]->color.alpha;
-        material.red = (1.0f / 255.0f) * go->materials[submesh_num]->color.red;
-        material.green = (1.0f / 255.0f) * go->materials[submesh_num]->color.green;
-        material.blue = (1.0f / 255.0f) * go->materials[submesh_num]->color.blue;
+        material.red = tonal_multiplier * (1.0f / 255.0f) * go->materials[submesh_num]->color.red;
+        material.green = tonal_multiplier * (1.0f / 255.0f) * go->materials[submesh_num]->color.green;
+        material.blue = tonal_multiplier * (1.0f / 255.0f) * go->materials[submesh_num]->color.blue;
 
 		#if defined(DEBUG_LOOKAT)
 		if (pointedGameObject == go) {
@@ -2763,7 +4359,7 @@ void renderMesh(camera_t* cam, game_object_t* go) {
 					} else {
 						hdr.cmd |= (PVR_UVFMT_16BIT << PVR_TA_CMD_UVFMT_SHIFT);
 					}
-					pvr_prim(&hdr, sizeof(hdr));
+					pvr_prim_internal(&hdr, sizeof(hdr));
 				}
             }
 
@@ -3456,10 +5052,10 @@ void renderQuads(camera_t* cam, game_object_t* go) {
 // vtx[3].b = minZ * 10;
 
 
-// pvr_prim(vtx, sizeof(pvr_vertex32_ut));
-// pvr_prim(vtx + 1, sizeof(pvr_vertex32_ut));
-// pvr_prim(vtx + 2, sizeof(pvr_vertex32_ut));
-// pvr_prim(vtx + 3, sizeof(pvr_vertex32_ut));	
+// pvr_prim_internal(vtx, sizeof(pvr_vertex32_ut));
+// pvr_prim_internal(vtx + 1, sizeof(pvr_vertex32_ut));
+// pvr_prim_internal(vtx + 2, sizeof(pvr_vertex32_ut));
+// pvr_prim_internal(vtx + 3, sizeof(pvr_vertex32_ut));	
 
 // extern "C" cus also used by KOS
 extern "C" const char* getExecutableTag() {
@@ -4714,7 +6310,7 @@ void drawText(font_t* font, float em, float x, float y, const char* text, float 
 		PVR_FOG_DISABLE
 	);
 
-	pvr_prim(&hdr, sizeof(hdr));
+	pvr_prim_internal(&hdr, sizeof(hdr));
 
 	y += em;
 	auto len = strlen(text);
@@ -4747,7 +6343,7 @@ void drawText(font_t* font, float em, float x, float y, const char* text, float 
 		vtx.u = float16(glyph->u0).raw;
 		vtx.v = float16(1 - glyph->v0).raw;
 		vtx.a = a; vtx.r = r; vtx.g = g; vtx.b = b;
-		pvr_prim(&vtx, sizeof(vtx));
+		pvr_prim_internal(&vtx, sizeof(vtx));
 
 		vtx.flags = PVR_CMD_VERTEX;
 		vtx.x = x + glyph->x0*scale;
@@ -4756,7 +6352,7 @@ void drawText(font_t* font, float em, float x, float y, const char* text, float 
 		vtx.u = float16(glyph->u1).raw;
 		vtx.v = float16(1 - glyph->v1).raw;
 		vtx.a = a; vtx.r = r; vtx.g = g; vtx.b = b;
-		pvr_prim(&vtx, sizeof(vtx));
+		pvr_prim_internal(&vtx, sizeof(vtx));
 
 		vtx.flags = PVR_CMD_VERTEX;
 		vtx.x = x + glyph->x1*scale;
@@ -4765,7 +6361,7 @@ void drawText(font_t* font, float em, float x, float y, const char* text, float 
 		vtx.u = float16(glyph->u3).raw;
 		vtx.v = float16(1 - glyph->v3).raw;
 		vtx.a = a; vtx.r = r; vtx.g = g; vtx.b = b;
-		pvr_prim(&vtx, sizeof(vtx));
+		pvr_prim_internal(&vtx, sizeof(vtx));
 
 		vtx.flags = PVR_CMD_VERTEX_EOL;
 		vtx.x = x + glyph->x0*scale;
@@ -4774,7 +6370,7 @@ void drawText(font_t* font, float em, float x, float y, const char* text, float 
 		vtx.u = float16(glyph->u2).raw;
 		vtx.v = float16(1 - glyph->v2).raw;
 		vtx.a = a; vtx.r = r; vtx.g = g; vtx.b = b;
-		pvr_prim(&vtx, sizeof(vtx));
+		pvr_prim_internal(&vtx, sizeof(vtx));
 
 		x += glyph->advance*scale;
 	}
@@ -5060,10 +6656,8 @@ static void render_skybox(camera_t* camera) {
     /* intermediate buffers */
     skyvert_t tmp_in[4], tmp_out[8];
     vector_t transformed[24];
-    pvr_dr_state_t dr_state;
     pvr_poly_hdr_t   hdr;
 
-	pvr_dr_init(&dr_state);
 
     /* 1) build clip-space verts */
     mat_load(&camera->devViewProjScreenSkybox);
@@ -5109,7 +6703,7 @@ static void render_skybox(camera_t* camera) {
             PVR_CULLING_NONE, PVR_FOG_DISABLE
         );
 
-		pvr_prim(&hdr, sizeof(hdr));
+		pvr_prim_internal(&hdr, sizeof(hdr));
         // triangulate as a fan, but emit each triangle as a 3-vert strip
         for(int t = 1; t < nverts - 1; ++t) {
             skyvert_t *tri[3] = {
@@ -5118,7 +6712,7 @@ static void render_skybox(camera_t* camera) {
                 &tmp_out[t + 1]
             };
             for(int k = 0; k < 3; ++k) {
-                pvr_vertex64_t *pv = (pvr_vertex64_t *)pvr_dr_target(dr_state);
+                pvr_vertex64_t *pv = (pvr_vertex64_t *)store_queue;
                 pv->flags = (k == 2) ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX;
                 float iw = 1.0f / tri[k]->w;
                 pv->x    = tri[k]->x * iw;
@@ -5126,14 +6720,14 @@ static void render_skybox(camera_t* camera) {
                 pv->z    = iw;
                 pv->uf32 = tri[k]->u;
                 pv->vf32 = tri[k]->v;
-                pvr_dr_commit(pv);
+                pref(pv);
 
                 pv->a = skyboxTint.alpha;
 				pv->r = skyboxTint.red;
 				pv->g = skyboxTint.green;
 				pv->b = skyboxTint.blue;
 
-				pvr_dr_commit(reinterpret_cast<uint8_t*>(pv) + 32);
+				pref(reinterpret_cast<uint8_t*>(pv) + 32);
             }
         }
     }
@@ -5295,23 +6889,7 @@ void bakeLights() {
 
 int main(int argc, const char** argv) {
 
-    if (pvr_params.fsaa_enabled) {
-		pvr_params.vertex_buf_size = (1024 + 768) * 1024;
-		pvr_params.opb_overflow_count = 4; // 307200 bytes
-	} else {
-		pvr_params.vertex_buf_size = (1024 + 1024) * 1024;
-		pvr_params.opb_overflow_count = 7; // 268800 bytes
-	}
-
-	// if (videoModes[VIDEO_MODE].depth == 24) {
-	// 	pvr_params.vertex_buf_size -= 128 * 1024;
-	// 	pvr_params.opb_overflow_count -= pvr_params.fsaa_enabled ? 1 : 2;
-	// }
-
-    #if !defined(DC_SIM)
-	// vid_set_mode(DM_640x480, videoModes[VIDEO_MODE].depth == 24 ? PM_RGB888P : PM_RGB565);
-	#endif
-    pvr_init(&pvr_params);
+    init_pvr();
 
     #if defined(DC_SH4)
 	chdir("/cd");
@@ -5420,12 +6998,12 @@ int main(int argc, const char** argv) {
 		}
 	}
 
-    auto tp_last_frame = std::chrono::system_clock::now() - std::chrono::milliseconds(16);
+    auto tp_last_frame = std::chrono::steady_clock::now() - std::chrono::milliseconds(16);
     for(;;) {
         currentStamp++;
-        auto tp_this_frame = std::chrono::system_clock::now();
+        auto tp_this_frame = std::chrono::steady_clock::now();
         
-        auto deltaTime = std::chrono::duration_cast<std::chrono::duration<float>>(tp_this_frame - tp_last_frame).count();
+        auto deltaTime = std::chrono::duration_cast<std::chrono::duration<float>>(tp_this_frame - tp_last_frame).count() * 0.1f;
         tp_last_frame = tp_this_frame;
         // get input
         auto contMaple = maple_enum_type(0, MAPLE_FUNC_CONTROLLER);
@@ -5572,312 +7150,334 @@ int main(int argc, const char** argv) {
 			}
 		}
 
-        currentCamera->beforeRender(4.0f / 3.0f);
+		render_scene([&](uint32_t fbw, uint32_t fbh) {
+			currentCamera->beforeRender(fbw, fbh, 4.0f / 3.0f);
 
-		auto rootNum = roots;
-		do {
-			mergeChildSpheresAndFrustum(currentCamera, gameObjects[*rootNum++]);
-		} while(*rootNum != SIZE_MAX);
+			auto rootNum = roots;
+			do {
+				mergeChildSpheresAndFrustum(currentCamera, gameObjects[*rootNum++]);
+			} while(*rootNum != SIZE_MAX);
 
-		// render frame
-		memset(zBuffer, 0, sizeof(zBuffer));
-		
-		enter_oix(); // renderSelfAndChildren<0> uses OCR_BUFFER for temps
-
-		rootNum = roots;
-		do {
-			renderSelfAndChildren<0>(currentCamera, gameObjects[*rootNum++]);
-		} while(*rootNum != SIZE_MAX);
-
-		#if defined(DC_SIM)
-		uint8_t pixBuffer[32][32];
-		for (int y = 0; y < 32; y++) {
-			for (int x = 0; x < 32; x++) {
-				float v = zBuffer[y][x] * 3 * 255;
-				if (v > 255) v = 255;
-				if (v != 0 && v < 32) v = 32;
-				pixBuffer[y][x] = v;
-			}
-		}
-		stbi_write_bmp("/home/skmp/projects/dcue/build/zbuffer.bmp",32,32,1,pixBuffer);
-		#endif
-
-        pvr_set_zclip(0.0f);
-        pvr_set_bg_color(0.5f, 0.5f, 0.5f);
-		pvr_wait_ready();
-		
-		#if defined(DC_SIM)
-		total_idx = 0;
-		#endif
-
-        pvr_scene_begin();
-        pvr_dr_init(&drState);
-        pvr_list_begin(PVR_LIST_OP_POLY);
-
-		render_skybox(currentCamera);
-
-		rootNum = roots;
-		do {
-			renderSelfAndChildren<1>(currentCamera, gameObjects[*rootNum++]);
-		} while(*rootNum != SIZE_MAX);
-		
-        pvr_list_finish();
-
-		PVR_SET(0x11C, 64); // PT Alpha test value
-
-        pvr_dr_init(&drState);
-        pvr_list_begin(PVR_LIST_PT_POLY);
-
-		rootNum = roots;
-		do {
-			renderSelfAndChildren<2>(currentCamera, gameObjects[*rootNum++]);
-		} while(*rootNum != SIZE_MAX);
-		
-        pvr_list_finish();
-		
-        pvr_dr_init(&drState);
-        pvr_list_begin(PVR_LIST_TR_POLY);
-		rootNum = roots;
-		do {
-			renderSelfAndChildren<3>(currentCamera, gameObjects[*rootNum++]);
-		} while(*rootNum != SIZE_MAX);
-		
-		#if defined(DC_SIM)
-		std::cout << total_idx << std::endl;
-		#endif
-
-		if (overlayImage.alpha != 0) {
-			// draw a full screen quad
-			pvr_poly_hdr_t hdr;
-			pvr_poly_cxt_col_fast(
-				&hdr,
-				PVR_LIST_TR_POLY,
-				PVR_CLRFMT_4FLOATS,
-				PVR_BLEND_SRCALPHA,
-				PVR_BLEND_INVSRCALPHA,
-				PVR_DEPTHCMP_ALWAYS,
-				PVR_DEPTHWRITE_DISABLE,
-				PVR_CULLING_NONE,
-				PVR_FOG_DISABLE
-			);
-			pvr_prim(&hdr, sizeof(hdr));
-
-
-			pvr_vertex32_ut vtx[4];
-			vtx[0].flags = PVR_CMD_VERTEX;
-			vtx[0].x = 0;
-			vtx[0].y = 0;
-			vtx[0].z = 1;
-			vtx[0].a = overlayImage.alpha;
-			vtx[0].r = overlayImage.red;
-			vtx[0].g = overlayImage.green;
-			vtx[0].b = overlayImage.blue;
-
-			vtx[1].flags = PVR_CMD_VERTEX;
-			vtx[1].x = 0;
-			vtx[1].y = 480;
-			vtx[1].z = 1;
-			vtx[1].a = overlayImage.alpha;
-			vtx[1].r = overlayImage.red;
-			vtx[1].g = overlayImage.green;
-			vtx[1].b = overlayImage.blue;
-
-			// Extend to generate a triangle strip
-			vtx[2].flags = PVR_CMD_VERTEX;
-			vtx[2].x = 640;
-			vtx[2].y = 0;
-			vtx[2].z = 1;
-			vtx[2].a = overlayImage.alpha;
-			vtx[2].r = overlayImage.red;
-			vtx[2].g = overlayImage.green;
-			vtx[2].b = overlayImage.blue;
-
-			vtx[3].flags = PVR_CMD_VERTEX_EOL; // End of triangle strip
-			vtx[3].x = 640;
-			vtx[3].y = 480;
-			vtx[3].z = 1;
-			vtx[3].a = overlayImage.alpha;
-			vtx[3].r = overlayImage.red;
-			vtx[3].g = overlayImage.green;
-			vtx[3].b = overlayImage.blue;
-
-			pvr_prim(vtx, sizeof(pvr_vertex32_ut) * 4);
-		}
-
-		if (choices_options) {
-			// TODO: don't recalc every frame
-			int choices_count = 0;
-			while(choices_options[++choices_count])
-				;
+			// render frame
+			memset(zBuffer, 0, sizeof(zBuffer));
 			
-			int drawY = 440;
-			for (int choice = choices_count-1; choice >= 0; choice--) {
-				bool current = choice_current == choice;
-				drawTextLeftBottom(&fonts_0, 15, 40, drawY, choices_options[choice], 1, !current, 1, !current);
-				drawY -= 18;
-			}
-			if (choices_prompt) {
-				drawTextLeftBottom(&fonts_1, 20, 40, drawY, choices_prompt, 1, 1, 0.1, 0.1);
-			}
+			enter_oix(); // renderSelfAndChildren<0> uses OCR_BUFFER for temps
 
-			auto contMaple = maple_enum_type(0, MAPLE_FUNC_CONTROLLER);
-			if (contMaple) {
-				auto state = (cont_state_t *)maple_dev_status(contMaple);
-				if (state) {
-					static bool old_down = !state->dpad_down;
-					if (!old_down && state->dpad_down && choice_current < (choices_count-1)) {
-						choice_current++;
-					}
-					old_down = state->dpad_down;
-					static bool old_up = !state->dpad_up;
-					if (!old_up && state->dpad_up && choice_current > 0) {
-						choice_current--;
-					}
-					old_up = state->dpad_up;
+			rootNum = roots;
+			do {
+				renderSelfAndChildren<0>(currentCamera, gameObjects[*rootNum++]);
+			} while(*rootNum != SIZE_MAX);
 
-					if (state->a) {
-						choice_chosen = choice_current;
-					}
+			#if defined(DC_SIM)
+			uint8_t pixBuffer[32][32];
+			for (int y = 0; y < 32; y++) {
+				for (int x = 0; x < 32; x++) {
+					float v = zBuffer[y][x] * 3 * 255;
+					if (v > 255) v = 255;
+					if (v != 0 && v < 32) v = 32;
+					pixBuffer[y][x] = v;
 				}
 			}
-		} else if (messageText) {
-			if (messageSpeaker) {
-				drawTextLeftBottom(&fonts_1, 20, 40, 390, messageSpeaker, 1, 1, 1, 1);
+			stbi_write_bmp("/home/skmp/projects/dcue/build/zbuffer.bmp",32,32,1,pixBuffer);
+			#endif
+
+			// pvr_set_zclip(0.0f);
+			// pvr_set_bg_color(0.5f, 0.5f, 0.5f);
+			// pvr_wait_ready();
+			
+			#if defined(DC_SIM)
+			total_idx = 0;
+			#endif
+			
+			// pvr_scene_begin();
+			{
+				sh7091::sh7091.CCN.QACR0 = sh7091::ccn::qacr0::address(ta_fifo_polygon_converter);
+				sh7091::sh7091.CCN.QACR1 = sh7091::ccn::qacr1::address(ta_fifo_polygon_converter);
 			}
-			drawTextLeftBottom(&fonts_0, 15, 40, 440, messageText, 1, 1, 1, 1);
-		} else if (lookAtMessage) {
-			drawTextCentered(&fonts_18, 40, 320, 240, lookAtMessage, 1, 1, 0.1, 0.1);
-		}
-		#if defined(DEBUG_PHYSICS)
-		if (drawphys) {
-			pvr_poly_hdr_t hdr;
-			pvr_poly_cxt_col_fast(
-				&hdr,
-				PVR_LIST_TR_POLY,
-				PVR_CLRFMT_4FLOATS,
-				PVR_BLEND_SRCALPHA,
-				PVR_BLEND_INVSRCALPHA,
-				PVR_DEPTHCMP_GEQUAL,
-				PVR_DEPTHWRITE_ENABLE,
-				PVR_CULLING_NONE,
-				PVR_FOG_DISABLE
-			);
-			pvr_prim(&hdr, sizeof(hdr));
 
-			mat_load(&currentCamera->devViewProjScreen);
-			for (int lineNum = 0; lineNum < debugRenderer.getNbLines(); lineNum++) {
-				auto lines = debugRenderer.getLinesArray();
+			// pvr_list_begin(PVR_LIST_OP_POLY);
 
-				auto line = lines[lineNum];
+			transfer_ta_global_empty(0, holly::ta::parameter::parameter_control_word::list_type::opaque);
 
-				float ignored;
+			render_skybox(currentCamera);
+
+			rootNum = roots;
+			do {
+				renderSelfAndChildren<1>(currentCamera, gameObjects[*rootNum++]);
+			} while(*rootNum != SIZE_MAX);
+			
+			// pvr_list_finish();
+			transfer_ta_global_end_of_list(0);
+
+			PVR_SET(0x11C, 64); // PT Alpha test value
+
+			{
+				sh7091::sh7091.CCN.QACR0 = sh7091::ccn::qacr0::address(ta_fifo_polygon_converter);
+				sh7091::sh7091.CCN.QACR1 = sh7091::ccn::qacr1::address(ta_fifo_polygon_converter);
+			}
+			// pvr_list_begin(PVR_LIST_PT_POLY);
+
+			transfer_ta_global_empty(0, holly::ta::parameter::parameter_control_word::list_type::punch_through);
+
+			rootNum = roots;
+			do {
+				renderSelfAndChildren<2>(currentCamera, gameObjects[*rootNum++]);
+			} while(*rootNum != SIZE_MAX);
+			
+			// pvr_list_finish();
+			transfer_ta_global_end_of_list(0);
+			
+			{
+				sh7091::sh7091.CCN.QACR0 = sh7091::ccn::qacr0::address(ta_fifo_polygon_converter);
+				sh7091::sh7091.CCN.QACR1 = sh7091::ccn::qacr1::address(ta_fifo_polygon_converter);
+			}
+			// pvr_list_begin(PVR_LIST_TR_POLY);
+			transfer_ta_global_empty(0, holly::ta::parameter::parameter_control_word::list_type::translucent);
+			rootNum = roots;
+			do {
+				renderSelfAndChildren<3>(currentCamera, gameObjects[*rootNum++]);
+			} while(*rootNum != SIZE_MAX);
+			
+			#if defined(DC_SIM)
+			std::cout << total_idx << std::endl;
+			#endif
+
+			if (overlayImage.alpha != 0) {
+				// draw a full screen quad
+				pvr_poly_hdr_t hdr;
+				pvr_poly_cxt_col_fast(
+					&hdr,
+					PVR_LIST_TR_POLY,
+					PVR_CLRFMT_4FLOATS,
+					PVR_BLEND_SRCALPHA,
+					PVR_BLEND_INVSRCALPHA,
+					PVR_DEPTHCMP_ALWAYS,
+					PVR_DEPTHWRITE_DISABLE,
+					PVR_CULLING_NONE,
+					PVR_FOG_DISABLE
+				);
+				pvr_prim_internal(&hdr, sizeof(hdr));
+
+
 				pvr_vertex32_ut vtx[4];
 				vtx[0].flags = PVR_CMD_VERTEX;
-				mat_trans_nodiv_nomod(line.point1.x, line.point1.y, line.point1.z, vtx[0].x, vtx[0].y, ignored, vtx[0].z);
-				vtx[0].x /= vtx[0].z;
-				vtx[0].y /= vtx[0].z;
-				vtx[0].z = 1/vtx[0].z;
-				vtx[0].a = 0.5f;
-				vtx[0].r = 1;
-				vtx[0].g = 1;
-				vtx[0].b = 1;
+				vtx[0].x = 0;
+				vtx[0].y = 0;
+				vtx[0].z = 1;
+				vtx[0].a = overlayImage.alpha;
+				vtx[0].r = overlayImage.red;
+				vtx[0].g = overlayImage.green;
+				vtx[0].b = overlayImage.blue;
 
 				vtx[1].flags = PVR_CMD_VERTEX;
-				mat_trans_nodiv_nomod(line.point2.x, line.point2.y, line.point2.z, vtx[1].x, vtx[1].y, ignored, vtx[1].z);
-				vtx[1].x /= vtx[1].z;
-				vtx[1].y /= vtx[1].z;
-				vtx[1].z = 1/vtx[1].z;
-				vtx[1].a = 0.5f;
-				vtx[1].r = 1;
-				vtx[1].g = 1;
-				vtx[1].b = 1;
+				vtx[1].x = 0;
+				vtx[1].y = 480;
+				vtx[1].z = 1;
+				vtx[1].a = overlayImage.alpha;
+				vtx[1].r = overlayImage.red;
+				vtx[1].g = overlayImage.green;
+				vtx[1].b = overlayImage.blue;
 
 				// Extend to generate a triangle strip
 				vtx[2].flags = PVR_CMD_VERTEX;
-				vtx[2].x = vtx[0].x + 3.f; // Offset for quad
-				vtx[2].y = vtx[0].y + 3.f;
-				vtx[2].z = vtx[0].z;
-				vtx[2].a = 0.5f;
-				vtx[2].r = 1;
-				vtx[2].g = 1;
-				vtx[2].b = 1;
+				vtx[2].x = 640;
+				vtx[2].y = 0;
+				vtx[2].z = 1;
+				vtx[2].a = overlayImage.alpha;
+				vtx[2].r = overlayImage.red;
+				vtx[2].g = overlayImage.green;
+				vtx[2].b = overlayImage.blue;
 
 				vtx[3].flags = PVR_CMD_VERTEX_EOL; // End of triangle strip
-				vtx[3].x = vtx[1].x + 3.f; // Offset for quad
-				vtx[3].y = vtx[1].y + 3.f;
-				vtx[3].z = vtx[1].z;
-				vtx[3].a = 0.5f;
-				vtx[3].r = 1;
-				vtx[3].g = 1;
-				vtx[3].b = 1;
+				vtx[3].x = 640;
+				vtx[3].y = 480;
+				vtx[3].z = 1;
+				vtx[3].a = overlayImage.alpha;
+				vtx[3].r = overlayImage.red;
+				vtx[3].g = overlayImage.green;
+				vtx[3].b = overlayImage.blue;
 
-				if (vtx[0].z < 0 || vtx[1].z < 0) {
-					continue;
-				}
-				pvr_prim(vtx, sizeof(pvr_vertex32_ut));
-				pvr_prim(vtx + 1, sizeof(pvr_vertex32_ut));
-				pvr_prim(vtx + 2, sizeof(pvr_vertex32_ut));
-				pvr_prim(vtx + 3, sizeof(pvr_vertex32_ut));
+				pvr_prim_internal(vtx, sizeof(pvr_vertex32_ut) * 4);
 			}
 
-			for (int triangleNum = 0; triangleNum < debugRenderer.getNbTriangles(); triangleNum++) {
-				auto triangles = debugRenderer.getTrianglesArray();
-				auto triangle = triangles[triangleNum];
-				float ignored;
-				pvr_vertex32_ut vtx[3];
-
-				mat_trans_nodiv_nomod(triangle.point1.x, triangle.point1.y, triangle.point1.z, vtx[0].x, vtx[0].y, ignored, vtx[0].z);
-				vtx[0].x /= vtx[0].z;
-				vtx[0].y /= vtx[0].z;
-				vtx[0].z = 1/vtx[0].z + 1;
-				vtx[0].a = 0.1f;
-				vtx[0].r = 1;
-				vtx[0].g = 1;
-				vtx[0].b = 1;
-
-				mat_trans_nodiv_nomod(triangle.point2.x, triangle.point2.y, triangle.point2.z, vtx[1].x, vtx[1].y, ignored, vtx[1].z);
-				vtx[1].x /= vtx[1].z;
-				vtx[1].y /= vtx[1].z;
-				vtx[1].z = 1/vtx[1].z + 1;
-				vtx[1].a = 0.1f;
-				vtx[1].r = 1;
-				vtx[1].g = 1;
-				vtx[1].b = 1;
-
-				mat_trans_nodiv_nomod(triangle.point3.x, triangle.point3.y, triangle.point3.z, vtx[2].x, vtx[2].y, ignored, vtx[2].z);
-				vtx[2].x /= vtx[2].z;
-				vtx[2].y /= vtx[2].z;
-				vtx[2].z = 1/vtx[2].z + 1;
-				vtx[2].a = 0.1f;
-				vtx[2].r = 1;
-				vtx[2].g = 1;
-				vtx[2].b = 1;
-				vtx[0].flags = PVR_CMD_VERTEX;
-				vtx[1].flags = PVR_CMD_VERTEX;
-				vtx[2].flags = PVR_CMD_VERTEX_EOL;
-
-				if (vtx[0].z < 0 || vtx[1].z < 0 || vtx[2].z < 0) {
-					continue;
+			if (choices_options) {
+				// TODO: don't recalc every frame
+				int choices_count = 0;
+				while(choices_options[++choices_count])
+					;
+				
+				int drawY = 440;
+				for (int choice = choices_count-1; choice >= 0; choice--) {
+					bool current = choice_current == choice;
+					drawTextLeftBottom(&fonts_0, 15, 40, drawY, choices_options[choice], 1, !current, 1, !current);
+					drawY -= 18;
+				}
+				if (choices_prompt) {
+					drawTextLeftBottom(&fonts_1, 20, 40, drawY, choices_prompt, 1, 1, 0.1, 0.1);
 				}
 
-				pvr_prim(vtx, sizeof(pvr_vertex32_ut));
-				pvr_prim(vtx + 1, sizeof(pvr_vertex32_ut));
-				pvr_prim(vtx + 2, sizeof(pvr_vertex32_ut));
-			}
-		}
-		#endif
-        if (vertexOverflown()) {
-			freeVertexTarget += freeVertexTarget_Step_Up;
-		} else {
-			freeVertexTarget -= freeVertexTarget_Step_Down;
-			if (freeVertexTarget < freeVertexTarget_Min) {
-				freeVertexTarget = freeVertexTarget_Min;
-			}
-		}
-        pvr_list_finish();
+				auto contMaple = maple_enum_type(0, MAPLE_FUNC_CONTROLLER);
+				if (contMaple) {
+					auto state = (cont_state_t *)maple_dev_status(contMaple);
+					if (state) {
+						static bool old_down = !state->dpad_down;
+						if (!old_down && state->dpad_down && choice_current < (choices_count-1)) {
+							choice_current++;
+						}
+						old_down = state->dpad_down;
+						static bool old_up = !state->dpad_up;
+						if (!old_up && state->dpad_up && choice_current > 0) {
+							choice_current--;
+						}
+						old_up = state->dpad_up;
 
-        leave_oix();
-        pvr_scene_finish();
+						if (state->a) {
+							choice_chosen = choice_current;
+						}
+					}
+				}
+			} else if (messageText) {
+				if (messageSpeaker) {
+					drawTextLeftBottom(&fonts_1, 20, 40, 390, messageSpeaker, 1, 1, 1, 1);
+				}
+				drawTextLeftBottom(&fonts_0, 15, 40, 440, messageText, 1, 1, 1, 1);
+			} else if (lookAtMessage) {
+				drawTextCentered(&fonts_18, 40, 320, 240, lookAtMessage, 1, 1, 0.1, 0.1);
+			}
+			#if defined(DEBUG_PHYSICS)
+			if (drawphys) {
+				pvr_poly_hdr_t hdr;
+				pvr_poly_cxt_col_fast(
+					&hdr,
+					PVR_LIST_TR_POLY,
+					PVR_CLRFMT_4FLOATS,
+					PVR_BLEND_SRCALPHA,
+					PVR_BLEND_INVSRCALPHA,
+					PVR_DEPTHCMP_GEQUAL,
+					PVR_DEPTHWRITE_ENABLE,
+					PVR_CULLING_NONE,
+					PVR_FOG_DISABLE
+				);
+				pvr_prim_internal(&hdr, sizeof(hdr));
+
+				mat_load(&currentCamera->devViewProjScreen);
+				for (int lineNum = 0; lineNum < debugRenderer.getNbLines(); lineNum++) {
+					auto lines = debugRenderer.getLinesArray();
+
+					auto line = lines[lineNum];
+
+					float ignored;
+					pvr_vertex32_ut vtx[4];
+					vtx[0].flags = PVR_CMD_VERTEX;
+					mat_trans_nodiv_nomod(line.point1.x, line.point1.y, line.point1.z, vtx[0].x, vtx[0].y, ignored, vtx[0].z);
+					vtx[0].x /= vtx[0].z;
+					vtx[0].y /= vtx[0].z;
+					vtx[0].z = 1/vtx[0].z;
+					vtx[0].a = 0.5f;
+					vtx[0].r = 1;
+					vtx[0].g = 1;
+					vtx[0].b = 1;
+
+					vtx[1].flags = PVR_CMD_VERTEX;
+					mat_trans_nodiv_nomod(line.point2.x, line.point2.y, line.point2.z, vtx[1].x, vtx[1].y, ignored, vtx[1].z);
+					vtx[1].x /= vtx[1].z;
+					vtx[1].y /= vtx[1].z;
+					vtx[1].z = 1/vtx[1].z;
+					vtx[1].a = 0.5f;
+					vtx[1].r = 1;
+					vtx[1].g = 1;
+					vtx[1].b = 1;
+
+					// Extend to generate a triangle strip
+					vtx[2].flags = PVR_CMD_VERTEX;
+					vtx[2].x = vtx[0].x + 3.f; // Offset for quad
+					vtx[2].y = vtx[0].y + 3.f;
+					vtx[2].z = vtx[0].z;
+					vtx[2].a = 0.5f;
+					vtx[2].r = 1;
+					vtx[2].g = 1;
+					vtx[2].b = 1;
+
+					vtx[3].flags = PVR_CMD_VERTEX_EOL; // End of triangle strip
+					vtx[3].x = vtx[1].x + 3.f; // Offset for quad
+					vtx[3].y = vtx[1].y + 3.f;
+					vtx[3].z = vtx[1].z;
+					vtx[3].a = 0.5f;
+					vtx[3].r = 1;
+					vtx[3].g = 1;
+					vtx[3].b = 1;
+
+					if (vtx[0].z < 0 || vtx[1].z < 0) {
+						continue;
+					}
+					pvr_prim_internal(vtx, sizeof(pvr_vertex32_ut));
+					pvr_prim_internal(vtx + 1, sizeof(pvr_vertex32_ut));
+					pvr_prim_internal(vtx + 2, sizeof(pvr_vertex32_ut));
+					pvr_prim_internal(vtx + 3, sizeof(pvr_vertex32_ut));
+				}
+
+				for (int triangleNum = 0; triangleNum < debugRenderer.getNbTriangles(); triangleNum++) {
+					auto triangles = debugRenderer.getTrianglesArray();
+					auto triangle = triangles[triangleNum];
+					float ignored;
+					pvr_vertex32_ut vtx[3];
+
+					mat_trans_nodiv_nomod(triangle.point1.x, triangle.point1.y, triangle.point1.z, vtx[0].x, vtx[0].y, ignored, vtx[0].z);
+					vtx[0].x /= vtx[0].z;
+					vtx[0].y /= vtx[0].z;
+					vtx[0].z = 1/vtx[0].z + 1;
+					vtx[0].a = 0.1f;
+					vtx[0].r = 1;
+					vtx[0].g = 1;
+					vtx[0].b = 1;
+
+					mat_trans_nodiv_nomod(triangle.point2.x, triangle.point2.y, triangle.point2.z, vtx[1].x, vtx[1].y, ignored, vtx[1].z);
+					vtx[1].x /= vtx[1].z;
+					vtx[1].y /= vtx[1].z;
+					vtx[1].z = 1/vtx[1].z + 1;
+					vtx[1].a = 0.1f;
+					vtx[1].r = 1;
+					vtx[1].g = 1;
+					vtx[1].b = 1;
+
+					mat_trans_nodiv_nomod(triangle.point3.x, triangle.point3.y, triangle.point3.z, vtx[2].x, vtx[2].y, ignored, vtx[2].z);
+					vtx[2].x /= vtx[2].z;
+					vtx[2].y /= vtx[2].z;
+					vtx[2].z = 1/vtx[2].z + 1;
+					vtx[2].a = 0.1f;
+					vtx[2].r = 1;
+					vtx[2].g = 1;
+					vtx[2].b = 1;
+					vtx[0].flags = PVR_CMD_VERTEX;
+					vtx[1].flags = PVR_CMD_VERTEX;
+					vtx[2].flags = PVR_CMD_VERTEX_EOL;
+
+					if (vtx[0].z < 0 || vtx[1].z < 0 || vtx[2].z < 0) {
+						continue;
+					}
+
+					pvr_prim_internal(vtx, sizeof(pvr_vertex32_ut));
+					pvr_prim_internal(vtx + 1, sizeof(pvr_vertex32_ut));
+					pvr_prim_internal(vtx + 2, sizeof(pvr_vertex32_ut));
+				}
+			}
+			#endif
+			if (vertexOverflown()) {
+				freeVertexTarget += freeVertexTarget_Step_Up;
+			} else {
+				freeVertexTarget -= freeVertexTarget_Step_Down;
+				if (freeVertexTarget < freeVertexTarget_Min) {
+					freeVertexTarget = freeVertexTarget_Min;
+				}
+			}
+			// pvr_list_finish();
+			transfer_ta_global_end_of_list(0);
+
+			leave_oix();
+			// pvr_scene_finish();
+		});
+
+		hdr_postfx();
     }
 
     pvr_shutdown();

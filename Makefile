@@ -30,7 +30,8 @@ COMMON_SRCS = \
 	pavo/pavo.cpp \
 	vendor/gldc/alloc.cpp \
 	vendor/dca3/thread.cpp \
-	$(GEN_DIR)/level_loader.cpp
+	$(GEN_DIR)/level_loader.cpp \
+	framework/holly/core/region_array.cpp
 
 # Generated level.cpp files - placed in levels directory for simplicity
 GENERATED_LEVEL_CPPS := $(foreach level,$(LEVELS),levels/$(level)/level.cpp)
@@ -116,11 +117,11 @@ $(GEN_DIR)/level_loader.cpp: level_loader.s
 # Build rules for SH4 objects
 $(OBJ_DIR)/sh4/%.o: %.cpp
 	@mkdir -p $(dir $@)
-	kos-c++ $(CXXFLAGS) $(CPPFLAGS) $(RP3D_INCLUDE_DIRS) -I. -DDC_SH4=1 -c $< -o $@
+	kos-c++ $(CXXFLAGS) $(CPPFLAGS) $(RP3D_INCLUDE_DIRS) -I. -Iframework -DDC_SH4=1 -c $< -o $@
 
 $(OBJ_DIR)/sh4/%.o: %.c
 	@mkdir -p $(dir $@)
-	kos-cc $(CFLAGS) $(CPPFLAGS) -I. -DDC_SH4=1 -c $< -o $@
+	kos-cc $(CFLAGS) $(CPPFLAGS) -I. -Iframework -DDC_SH4=1 -c $< -o $@
 
 # Build rules for simulator objects
 $(OBJ_DIR)/sim/%.o: %.cpp
