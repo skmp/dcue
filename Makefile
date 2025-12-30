@@ -1,21 +1,21 @@
-PROJECT_NAME = tlj
-TEAM_NAME ="the gang"
-DISC_SERIAL = HB-TLJD
+PROJECT_NAME = bloom
+TEAM_NAME ="nilware.io"
+DISC_SERIAL = HB-BELF
 RELEASE_DATE = 20250401
 MKDCDISC_PAD_OPTION=-N
 
 # Available levels - automatically discovered from levels directory
 LEVELS := $(notdir $(wildcard levels/*))
-MAIN_LEVEL ?= whitewalls
+MAIN_LEVEL ?= RoomWithSofaScene
 
 # Object file directory
 BUILD_DIR = build
 OBJ_DIR = $(BUILD_DIR)/obj
 GEN_DIR = $(BUILD_DIR)/gen
 
-all: $(foreach level,$(LEVELS),$(BUILD_DIR)/tlj-$(level).elf $(BUILD_DIR)/tlj-sim-$(level).elf) $(BUILD_DIR)/repacker.elf assets
+all: $(foreach level,$(LEVELS),$(BUILD_DIR)/bloom-$(level).elf $(BUILD_DIR)/bloom-sim-$(level).elf) $(BUILD_DIR)/repacker.elf assets
 
-DATA_DIR=$(BUILD_DIR)/repack-data/tlj
+DATA_DIR=$(BUILD_DIR)/repack-data/bloom
 
 # include common.mk
 include reactphysics3d.mk
@@ -162,19 +162,19 @@ LEVEL_$(1)_SIM_OBJS = \
 LEVEL_$(1)_SH4_DEPS = $$(LEVEL_$(1)_SH4_OBJS:.o=.d)
 LEVEL_$(1)_SIM_DEPS = $$(LEVEL_$(1)_SIM_OBJS:.o=.d)
 
-$$(BUILD_DIR)/tlj-$(1).elf: $$(LEVEL_$(1)_SH4_OBJS)
+$$(BUILD_DIR)/bloom-$(1).elf: $$(LEVEL_$(1)_SH4_OBJS)
 	@mkdir -p $$(BUILD_DIR)
 	kos-c++ -o $$@ $$^ -Wl,--gc-sections -Wl,--as-needed -Wl,-Map,$$(OBJ_DIR)/output-$(1).map
 	@echo && echo && echo "*** Build Completed Successfully ($$@) ***" && echo && echo
 
-$$(BUILD_DIR)/tlj-sim-$(1).elf: $$(LEVEL_$(1)_SIM_OBJS)
+$$(BUILD_DIR)/bloom-sim-$(1).elf: $$(LEVEL_$(1)_SIM_OBJS)
 	@mkdir -p $$(BUILD_DIR)
 	$$(CXX) -fno-pic -no-pie -o $$@ $$^ -lX11
 	@echo && echo && echo "*** Build Completed Successfully ($$@) ***" && echo && echo
 
 .PHONY: $(1) $(1)-sim
-$(1): $$(BUILD_DIR)/tlj-$(1).elf
-$(1)-sim: $$(BUILD_DIR)/tlj-sim-$(1).elf
+$(1): $$(BUILD_DIR)/bloom-$(1).elf
+$(1)-sim: $$(BUILD_DIR)/bloom-sim-$(1).elf
 
 -include $$(LEVEL_$(1)_SH4_DEPS)
 -include $$(LEVEL_$(1)_SIM_DEPS)
@@ -184,12 +184,12 @@ endef
 $(foreach level,$(LEVELS),$(eval $(call LEVEL_TARGET_RULES,$(level))))
 
 # Build all level ELFs for CDI
-ALL_LEVEL_ELFS := $(foreach level,$(LEVELS),$(BUILD_DIR)/tlj-$(level).elf)
-CDI_LEVEL_ELFS := $(foreach level,$(LEVELS),$(DATA_DIR)/$(level)/tlj-$(level).bin)
+ALL_LEVEL_ELFS := $(foreach level,$(LEVELS),$(BUILD_DIR)/bloom-$(level).elf)
+CDI_LEVEL_ELFS := $(foreach level,$(LEVELS),$(DATA_DIR)/$(level)/bloom-$(level).bin)
 
 # Copy level ELFs to DATA_DIR for CDI packaging
 define COPY_LEVEL_ELF_RULE
-$$(DATA_DIR)/$(1)/tlj-$(1).bin: $$(BUILD_DIR)/tlj-$(1).elf
+$$(DATA_DIR)/$(1)/bloom-$(1).bin: $$(BUILD_DIR)/bloom-$(1).elf
 	@mkdir -p $$(dir $$@)
 	kos-objcopy -R .stack -O binary $$< $$@
 endef
@@ -248,9 +248,9 @@ assets: $(REPACKED_DREAMS) $(BUILD_DIR)/repack-data/fonts.repacked $(BUILD_DIR)/
 	@echo "*** All assets repacked ***"
 
 $(BUILD_DIR)/$(PROJECT_NAME).cdi: $(CDI_LEVEL_ELFS) assets
-	mkdcdisc -e $(BUILD_DIR)/tlj-$(MAIN_LEVEL).elf -o $@ -d $(DATA_DIR)/ $(MKDCDISC_PAD_OPTION) -n $(PROJECT_NAME) -a $(TEAM_NAME) -s $(DISC_SERIAL) -r $(RELEASE_DATE)
+	mkdcdisc -e $(BUILD_DIR)/bloom-$(MAIN_LEVEL).elf -o $@ -d $(DATA_DIR)/ $(MKDCDISC_PAD_OPTION) -n $(PROJECT_NAME) -a $(TEAM_NAME) -s $(DISC_SERIAL) -r $(RELEASE_DATE)
 
-sim: $(foreach level,$(LEVELS),$(BUILD_DIR)/tlj-sim-$(level).elf) assets
+sim: $(foreach level,$(LEVELS),$(BUILD_DIR)/bloom-sim-$(level).elf) assets
 	@echo && echo && echo "*** Build Completed Successfully (simulator builds) ***" && echo && echo
 
 cdi: $(BUILD_DIR)/$(PROJECT_NAME).cdi
@@ -259,8 +259,8 @@ cdi: $(BUILD_DIR)/$(PROJECT_NAME).cdi
 #### Level font files
 LEVEL_FONT_PNGS := $(wildcard levels/*/fonts/font_*.png)
 
-# Transform: levels/X/fonts/Y.png → build/repack-data/tlj/X/fonts/Y.pvr
-pvr_target = $(patsubst levels/%.png,$(BUILD_DIR)/repack-data/tlj/%.pvr,$(1))
+# Transform: levels/X/fonts/Y.png → build/repack-data/bloom/X/fonts/Y.pvr
+pvr_target = $(patsubst levels/%.png,$(BUILD_DIR)/repack-data/bloom/%.pvr,$(1))
 # Transform: levels/X/fonts/Y.png → build/repack-data/X/fonts/Y.png (temp working copy)
 tmp_file = $(patsubst levels/%,$(BUILD_DIR)/repack-data/%,$(1))
 
@@ -284,8 +284,8 @@ $(BUILD_DIR)/repack-data/fonts.repacked: $(LEVEL_FONT_PVRS)
 #### Audio files
 LEVEL_AUDIO_WAVS := $(wildcard levels/*/audio/*.wav)
 
-# Transform: levels/X/audio/Y.wav → build/repack-data/tlj/X/audio/Y.raw
-raw_target = $(patsubst levels/%.wav,$(BUILD_DIR)/repack-data/tlj/%.raw,$(1))
+# Transform: levels/X/audio/Y.wav → build/repack-data/bloom/X/audio/Y.raw
+raw_target = $(patsubst levels/%.wav,$(BUILD_DIR)/repack-data/bloom/%.raw,$(1))
 
 LEVEL_AUDIO_RAWS := $(foreach f,$(LEVEL_AUDIO_WAVS),$(call raw_target,$(f)))
 

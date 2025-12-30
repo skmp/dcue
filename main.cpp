@@ -4641,9 +4641,10 @@ void mesh_collider_t::update(float deltaTime) {
 reactphysics3d::PhysicsCommon physicsCommon;
 reactphysics3d::PhysicsWorld* physicsWorld = nullptr;
 
-extern font_t fonts_0;
-extern font_t fonts_1;
-extern font_t fonts_18;
+// TODO: Font objects
+font_t fonts_0;
+font_t fonts_1;
+font_t fonts_18;
 
 void measureText(font_t* font, float em, const char* text, float* width, float* height) {
 	auto len = strlen(text);
@@ -5329,12 +5330,11 @@ int main(int argc, const char** argv) {
     InitializeHierarchy(gameObjects);
 	InitializeComponents(gameObjects);
 	InitializeFonts();
-	InitializeFlowMachines();
+	// InitializeFlowMachines();
 	InitializeAudioClips();
 	InitializeAudioSources();
 
-	printf("VRAM: %d KB free, arch_top: %08x\n", static_cast<int>(alloc_count_free()) / 1024, static_cast<unsigned>(_arch_mem_top));
-
+	printf("VRAM: %d KB free\n", static_cast<int>(alloc_count_free()) / 1024);
 	#if 0
 	if (strcmp(LEVEL_NAME, "factoryforest") != 0) {
 		// find file and size
@@ -5459,73 +5459,73 @@ int main(int argc, const char** argv) {
 			}
 		}
 
-		// scripts
-		for (auto proximity_interactable = proximity_interactables; *proximity_interactable; proximity_interactable++) {
-			if ((*proximity_interactable)->gameObject->isActive()) {
-				(*proximity_interactable)->update(deltaTime);
-			}
-		}
-		for (auto mouse_look = mouse_looks; *mouse_look; mouse_look++) {
-			if ((*mouse_look)->gameObject->isActive()) {
-				(*mouse_look)->update(deltaTime);
-			}
-		}
-		for (auto player_movement = player_movements; *player_movement; player_movement++) {
-			if ((*player_movement)->gameObject->isActive()) {
-				(*player_movement)->update(deltaTime);
-			}
-		}
-		for (auto teleporter = teleporters; *teleporter; teleporter++) {
-			if ((*teleporter)->gameObject->isActive()) {
-				(*teleporter)->update(deltaTime);
-			}
-		}
+		// // scripts
+		// for (auto proximity_interactable = proximity_interactables; *proximity_interactable; proximity_interactable++) {
+		// 	if ((*proximity_interactable)->gameObject->isActive()) {
+		// 		(*proximity_interactable)->update(deltaTime);
+		// 	}
+		// }
+		// for (auto mouse_look = mouse_looks; *mouse_look; mouse_look++) {
+		// 	if ((*mouse_look)->gameObject->isActive()) {
+		// 		(*mouse_look)->update(deltaTime);
+		// 	}
+		// }
+		// for (auto player_movement = player_movements; *player_movement; player_movement++) {
+		// 	if ((*player_movement)->gameObject->isActive()) {
+		// 		(*player_movement)->update(deltaTime);
+		// 	}
+		// }
+		// for (auto teleporter = teleporters; *teleporter; teleporter++) {
+		// 	if ((*teleporter)->gameObject->isActive()) {
+		// 		(*teleporter)->update(deltaTime);
+		// 	}
+		// }
 
-		// interactions
-		for (auto game_object_activeinactive = game_object_activeinactives; *game_object_activeinactive; game_object_activeinactive++) {
-			if ((*game_object_activeinactive)->gameObject->isActive()) {
-				//(*game_object_activeinactive)->update(deltaTime);
-			}
-		}
-		for (auto timed_activeinactive = timed_activeinactives; *timed_activeinactive; timed_activeinactive++) {
-			if ((*timed_activeinactive)->gameObject->isActive()) {
-				(*timed_activeinactive)->update(deltaTime);
-			}
-		}
-		for (auto fadein = fadeins; *fadein; fadein++) {
-			if ((*fadein)->gameObject->isActive()) {
-				//(*fadein)->update(deltaTime);
-			}
-		}
-		for (auto show_message = show_messages; *show_message; show_message++) {
-			if ((*show_message)->gameObject->isActive()) {
-				(*show_message)->update(deltaTime);
-			}
-		}
-		for (auto teleporter_trigger = teleporter_triggers; *teleporter_trigger; teleporter_trigger++) {
-			if ((*teleporter_trigger)->gameObject->isActive()) {
-				// (*teleporter_trigger)->update(deltaTime);
-			}
-		}
+		// // interactions
+		// for (auto game_object_activeinactive = game_object_activeinactives; *game_object_activeinactive; game_object_activeinactive++) {
+		// 	if ((*game_object_activeinactive)->gameObject->isActive()) {
+		// 		//(*game_object_activeinactive)->update(deltaTime);
+		// 	}
+		// }
+		// for (auto timed_activeinactive = timed_activeinactives; *timed_activeinactive; timed_activeinactive++) {
+		// 	if ((*timed_activeinactive)->gameObject->isActive()) {
+		// 		(*timed_activeinactive)->update(deltaTime);
+		// 	}
+		// }
+		// for (auto fadein = fadeins; *fadein; fadein++) {
+		// 	if ((*fadein)->gameObject->isActive()) {
+		// 		//(*fadein)->update(deltaTime);
+		// 	}
+		// }
+		// for (auto show_message = show_messages; *show_message; show_message++) {
+		// 	if ((*show_message)->gameObject->isActive()) {
+		// 		(*show_message)->update(deltaTime);
+		// 	}
+		// }
+		// for (auto teleporter_trigger = teleporter_triggers; *teleporter_trigger; teleporter_trigger++) {
+		// 	if ((*teleporter_trigger)->gameObject->isActive()) {
+		// 		// (*teleporter_trigger)->update(deltaTime);
+		// 	}
+		// }
 
-		// zoom in out interactions
-		for (auto zoom_in_out = zoom_in_outs; *zoom_in_out; zoom_in_out++) {
-			if ((*zoom_in_out)->gameObject->isActive()) {
-				// (*zoom_in_out)->update(deltaTime);
-			}
-		}
+		// // zoom in out interactions
+		// for (auto zoom_in_out = zoom_in_outs; *zoom_in_out; zoom_in_out++) {
+		// 	if ((*zoom_in_out)->gameObject->isActive()) {
+		// 		// (*zoom_in_out)->update(deltaTime);
+		// 	}
+		// }
 
-		for (auto play_sound = play_sounds; *play_sound; play_sound++) {
-			if ((*play_sound)->gameObject->isActive()) {
-				// (*play_sound)->update(deltaTime);
-			}
-		}
+		// for (auto play_sound = play_sounds; *play_sound; play_sound++) {
+		// 	if ((*play_sound)->gameObject->isActive()) {
+		// 		// (*play_sound)->update(deltaTime);
+		// 	}
+		// }
 
-		for (auto tv_programming = tv_programmings; *tv_programming; tv_programming++) {
-			if ((*tv_programming)->gameObject->isActive()) {
-				(*tv_programming)->update(deltaTime);
-			}
-		}
+		// for (auto tv_programming = tv_programmings; *tv_programming; tv_programming++) {
+		// 	if ((*tv_programming)->gameObject->isActive()) {
+		// 		(*tv_programming)->update(deltaTime);
+		// 	}
+		// }
 
 		
 
@@ -5559,11 +5559,11 @@ int main(int argc, const char** argv) {
 			continue;
 		}
 
-		for (auto interactable_message = interactable_messages; *interactable_message; interactable_message++) {
-			if ((*interactable_message)->gameObject->isActive()) {
-				(*interactable_message)->update(currentCamera->gameObject);
-			}
-		}
+		// for (auto interactable_message = interactable_messages; *interactable_message; interactable_message++) {
+		// 	if ((*interactable_message)->gameObject->isActive()) {
+		// 		(*interactable_message)->update(currentCamera->gameObject);
+		// 	}
+		// }
 
 		// ANOTHER HACK: audio sources
 		for (auto audio_source = audio_sources; *audio_source; audio_source++) {
