@@ -660,8 +660,10 @@ void transfer_ta_quad_dual(uint8_t shinniness, float w, float h, uint32_t textur
   vb_color = va_color;
   vc_color = va_color;
 
-  float ox = 16;
-  float oy = 12;
+//   float ox = 16;
+//   float oy = 12;
+  float ox = 0;
+  float oy = 0;
 
   store_queue_ix = transfer_ta_global_polygon_quad2(store_queue_ix, texture_address2, uv2);
 
@@ -1311,7 +1313,7 @@ void hdr_postfx() {
       } else if (false) {
         tonal_shift = (midpoint - 0.4f)* 7.0f;
       } else {
-        tonal_shift = -(blown_direction + 0.32f) * 2;
+        tonal_shift = -(blown_direction + 0.66f) * 2;
       }
 
       float target_tonal_offset = tonal_offset + tonal_shift;
