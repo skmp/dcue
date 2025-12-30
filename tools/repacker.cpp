@@ -924,7 +924,7 @@ struct write_vector: std::vector<uint8_t> {
 		}
 		
 		if (color) {
-			write<uint32_t>((color->blue ^ 128) | ((color->green ^ 128) << 8) | ((color->red ^ 128) << 16) | ((color->alpha ^ 128) << 24));
+			write<uint32_t>((color->blue) | ((color->green) << 8) | ((color->red) << 16) | (color->alpha << 24));
 		}
 	}
 };

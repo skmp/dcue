@@ -1311,12 +1311,12 @@ void hdr_postfx() {
       } else if (false) {
         tonal_shift = (midpoint - 0.4f)* 7.0f;
       } else {
-        tonal_shift = -(blown_direction + 0.8f) * 2;
+        tonal_shift = -(blown_direction + 0.32f) * 2;
       }
 
       float target_tonal_offset = tonal_offset + tonal_shift;
 
-      printf("Avg histdiff %ld, Intensity: %f, midpoint %f, blown_direction: %f, Tonal Shift: %f, Target Tonal Offset: %f, Tonal Offset: %f\n", histdiff, averageint, midpoint, blown_direction, tonal_shift, target_tonal_offset, tonal_offset);
+    //   printf("Avg histdiff %ld, Intensity: %f, midpoint %f, blown_direction: %f, Tonal Shift: %f, Target Tonal Offset: %f, Tonal Offset: %f\n", histdiff, averageint, midpoint, blown_direction, tonal_shift, target_tonal_offset, tonal_offset);
       
       tonal_offset = tonal_offset * 0.9f + target_tonal_offset * 0.1f;
 	  tonal_multiplier = pow(2.0f, tonal_offset);
@@ -2616,9 +2616,9 @@ __attribute__ ((noinline)) void tnlMeshletFillResidual(uint8_t* dstCol, uint32_t
 	} while(--vertexCount != 0);
 }
 
-#if !defined(DC_SH4)
+#if !defined(DC_SH4) || 1
 __attribute__ ((noinline)) void tnlMeshletVertexColor(uint8_t* dstCol, const int8_t* colData, uint32_t vertexCount, uint32_t vertexSize) {
-	const int8_t* next_vertex = colData;
+	const uint8_t* next_vertex = (uint8_t*)colData;
 	// should be already in cache
 	// dcache_pref_block(next_vertex);
 
@@ -2627,7 +2627,7 @@ __attribute__ ((noinline)) void tnlMeshletVertexColor(uint8_t* dstCol, const int
 	float cB = *vertex++;
 	float cG = *vertex++;
 	float cR = *vertex++;
-	float cA;
+	float cA = *vertex++;
 
 	vertexCount--;
 
@@ -2641,7 +2641,20 @@ __attribute__ ((noinline)) void tnlMeshletVertexColor(uint8_t* dstCol, const int
 
 		float* cols = (float*)dstCol;
 		
-		mat_trans_nodiv_nomod(cB, cG, cR, cB, cG, cR, cA);
+		// mat_trans_nodiv_nomod(cB, cG, cR, cB, cG, cR, cA);
+		{
+			float intensity = tonal_multiplier* (8.0f / 255.0f) * cA * (1/255.f);
+			// printf("intensity=%f tonal_multiplier=%f cA=%f\n", intensity*255, tonal_multiplier, cA);
+			cR = cR * intensity;
+			cG = cG * intensity;
+			cB = cB * intensity;
+
+			cR *= cR;
+			cG *= cG;
+			cB *= cB;
+
+			// printf("intensity=%f cR=%f cG=%f cB=%f cA=%f\n", intensity, cR, cG, cB, cA);
+		}
 
 		*--cols = cB;
 		cB = *vertex++;
@@ -2649,19 +2662,33 @@ __attribute__ ((noinline)) void tnlMeshletVertexColor(uint8_t* dstCol, const int
 		cG = *vertex++;
 		*--cols = cR;
 		cR = *vertex++;
-		*--cols = cA;
+		*--cols = 0;
+		cA = *vertex++;
 		
 		dstCol += 64;
 	} while(--vertexCount != 0);
 
 	float* cols = (float*)dstCol;
 
-	mat_trans_nodiv_nomod(cB, cG, cR, cB, cG, cR, cA);
+	// mat_trans_nodiv_nomod(cB, cG, cR, cB, cG, cR, cA);
+	{
+		float intensity = tonal_multiplier* (8.0f / 255.0f) * cA * (1/255.f);
+		// printf("intensity=%f tonal_multiplier=%f cA=%f\n", intensity*255, tonal_multiplier, cA);
+		cR = cR * intensity;
+		cG = cG * intensity;
+		cB = cB * intensity;
+
+		cR *= cR;
+		cG *= cG;
+		cB *= cB;
+
+		// printf("intensity=%f cR=%f cG=%f cB=%f cA=%f\n", intensity, cR, cG, cB, cA);
+	}
 
 	*--cols = cB;
 	*--cols = cG;
 	*--cols = cR;
-	*--cols = cA;
+	*--cols = 0;
 }
 #else
 __attribute__ ((noinline)) void tnlMeshletVertexColor(uint8_t* dstCol, const int8_t* colData, uint32_t vertexCount, uint32_t vertexSize) {
@@ -5687,7 +5714,7 @@ void player_movement_t::update(float deltaTime) {
 	if (movement != 0) {
 		GroundRaycastCallback<10.f> moveCheck;
 	
-		reactphysics3d::Vector3 playaPos = {playa->ltw.pos.x, playa->ltw.pos.y + 3.8f/2, playa->ltw.pos.z}; // TODO: the 3.8f should come from the character controller
+		reactphysics3d::Vector3 playaPos = {playa->ltw.pos.x, playa->ltw.pos.y + 1.8f/2, playa->ltw.pos.z}; // TODO: the 1.8f should come from the character controller
 		V3d playerAt = normalize(playa->ltw.at);
 		reactphysics3d::Vector3 forwardAt = { playerAt.x, playerAt.y, playerAt.z};
 	
@@ -5699,7 +5726,7 @@ void player_movement_t::update(float deltaTime) {
 	
 		physicsWorld->raycast(ray, &moveCheck);
 	
-		if (moveCheck.distance > 5) {
+		if (moveCheck.distance > 2.3f) {
 			movement *= speed * deltaTime;
 	
 		
@@ -5728,7 +5755,7 @@ void player_movement_t::update(float deltaTime) {
 
 			float minGroundDistance = std::min(groundCheck1.distance, groundCheck2.distance);
 		
-			playa->position.y -= minGroundDistance - 0.5f - 3.8f/2; // TODO: the 3.8f should come from the character controller
+			playa->position.y -= minGroundDistance - 0.5f - 1.8f/2; // TODO: the 1.8f should come from the character controller
 		}
 	}
 }
@@ -7003,7 +7030,7 @@ int main(int argc, const char** argv) {
         currentStamp++;
         auto tp_this_frame = std::chrono::steady_clock::now();
         
-        auto deltaTime = std::chrono::duration_cast<std::chrono::duration<float>>(tp_this_frame - tp_last_frame).count() * 0.1f;
+        auto deltaTime = std::chrono::duration_cast<std::chrono::duration<float>>(tp_this_frame - tp_last_frame).count();
         tp_last_frame = tp_this_frame;
         // get input
         auto contMaple = maple_enum_type(0, MAPLE_FUNC_CONTROLLER);
@@ -7043,16 +7070,16 @@ int main(int argc, const char** argv) {
 		// 		(*proximity_interactable)->update(deltaTime);
 		// 	}
 		// }
-		// for (auto mouse_look = mouse_looks; *mouse_look; mouse_look++) {
-		// 	if ((*mouse_look)->gameObject->isActive()) {
-		// 		(*mouse_look)->update(deltaTime);
-		// 	}
-		// }
-		// for (auto player_movement = player_movements; *player_movement; player_movement++) {
-		// 	if ((*player_movement)->gameObject->isActive()) {
-		// 		(*player_movement)->update(deltaTime);
-		// 	}
-		// }
+		for (auto mouse_look = mouse_looks; *mouse_look; mouse_look++) {
+			if ((*mouse_look)->gameObject->isActive()) {
+				(*mouse_look)->update(deltaTime);
+			}
+		}
+		for (auto player_movement = player_movements; *player_movement; player_movement++) {
+			if ((*player_movement)->gameObject->isActive()) {
+				(*player_movement)->update(deltaTime);
+			}
+		}
 		// for (auto teleporter = teleporters; *teleporter; teleporter++) {
 		// 	if ((*teleporter)->gameObject->isActive()) {
 		// 		(*teleporter)->update(deltaTime);
