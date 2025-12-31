@@ -1320,8 +1320,8 @@ void hdr_postfx() {
 
     //   printf("Avg histdiff %ld, Intensity: %f, midpoint %f, blown_direction: %f, Tonal Shift: %f, Target Tonal Offset: %f, Tonal Offset: %f\n", histdiff, averageint, midpoint, blown_direction, tonal_shift, target_tonal_offset, tonal_offset);
       
-      tonal_offset = tonal_offset * 0.9f + target_tonal_offset * 0.1f;
-	  tonal_multiplier = pow(2.0f, tonal_offset);
+      tonal_offset = tonal_offset * 0.94f + target_tonal_offset * 0.06f;
+	  tonal_multiplier = pow(2.71f, tonal_offset);
     }
 
     // Iterative Downsamples aren't dithered
@@ -2645,7 +2645,7 @@ __attribute__ ((noinline)) void tnlMeshletVertexColor(uint8_t* dstCol, const int
 		
 		// mat_trans_nodiv_nomod(cB, cG, cR, cB, cG, cR, cA);
 		{
-			float intensity = tonal_multiplier* (8.0f / 255.0f) * cA * (1/255.f);
+			float intensity = (8.0f / 255.0f) * cA * (1/255.f);
 			// printf("intensity=%f tonal_multiplier=%f cA=%f\n", intensity*255, tonal_multiplier, cA);
 			cR = cR * intensity;
 			cG = cG * intensity;
@@ -2654,6 +2654,10 @@ __attribute__ ((noinline)) void tnlMeshletVertexColor(uint8_t* dstCol, const int
 			cR *= cR;
 			cG *= cG;
 			cB *= cB;
+
+			cR *= tonal_multiplier;
+			cG *= tonal_multiplier;
+			cB *= tonal_multiplier;
 
 			// printf("intensity=%f cR=%f cG=%f cB=%f cA=%f\n", intensity, cR, cG, cB, cA);
 		}
@@ -2674,7 +2678,7 @@ __attribute__ ((noinline)) void tnlMeshletVertexColor(uint8_t* dstCol, const int
 
 	// mat_trans_nodiv_nomod(cB, cG, cR, cB, cG, cR, cA);
 	{
-		float intensity = tonal_multiplier* (8.0f / 255.0f) * cA * (1/255.f);
+		float intensity = (8.0f / 255.0f) * cA * (1/255.f);
 		// printf("intensity=%f tonal_multiplier=%f cA=%f\n", intensity*255, tonal_multiplier, cA);
 		cR = cR * intensity;
 		cG = cG * intensity;
@@ -2683,6 +2687,10 @@ __attribute__ ((noinline)) void tnlMeshletVertexColor(uint8_t* dstCol, const int
 		cR *= cR;
 		cG *= cG;
 		cB *= cB;
+
+		cR *= tonal_multiplier;
+		cG *= tonal_multiplier;
+		cB *= tonal_multiplier;
 
 		// printf("intensity=%f cR=%f cG=%f cB=%f cA=%f\n", intensity, cR, cG, cB, cA);
 	}
