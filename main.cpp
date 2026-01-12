@@ -4610,6 +4610,7 @@ void mesh_collider_t::update(float deltaTime) {
 	if (!vertices) {
 		return;
 	}
+	return;
 	if (!rigidBody) {
 		reactphysics3d::Transform t;
 		rigidBody = physicsWorld->createRigidBody(t);
@@ -5329,11 +5330,11 @@ int main(int argc, const char** argv) {
     InitializeHierarchy(gameObjects);
 	InitializeComponents(gameObjects);
 	InitializeFonts();
-	InitializeFlowMachines();
+	//InitializeFlowMachines();
 	InitializeAudioClips();
 	InitializeAudioSources();
 
-	printf("VRAM: %d KB free, arch_top: %08x\n", static_cast<int>(alloc_count_free()) / 1024, static_cast<unsigned>(_arch_mem_top));
+	printf("VRAM: %d KB free\n", static_cast<int>(alloc_count_free()) / 1024);
 
 	#if 0
 	if (strcmp(LEVEL_NAME, "factoryforest") != 0) {
@@ -5460,11 +5461,11 @@ int main(int argc, const char** argv) {
 		}
 
 		// scripts
-		for (auto proximity_interactable = proximity_interactables; *proximity_interactable; proximity_interactable++) {
-			if ((*proximity_interactable)->gameObject->isActive()) {
-				(*proximity_interactable)->update(deltaTime);
-			}
-		}
+		// for (auto proximity_interactable = proximity_interactables; *proximity_interactable; proximity_interactable++) {
+		// 	if ((*proximity_interactable)->gameObject->isActive()) {
+		// 		(*proximity_interactable)->update(deltaTime);
+		// 	}
+		// }
 		for (auto mouse_look = mouse_looks; *mouse_look; mouse_look++) {
 			if ((*mouse_look)->gameObject->isActive()) {
 				(*mouse_look)->update(deltaTime);
@@ -5475,11 +5476,11 @@ int main(int argc, const char** argv) {
 				(*player_movement)->update(deltaTime);
 			}
 		}
-		for (auto teleporter = teleporters; *teleporter; teleporter++) {
-			if ((*teleporter)->gameObject->isActive()) {
-				(*teleporter)->update(deltaTime);
-			}
-		}
+		// for (auto teleporter = teleporters; *teleporter; teleporter++) {
+		// 	if ((*teleporter)->gameObject->isActive()) {
+		// 		(*teleporter)->update(deltaTime);
+		// 	}
+		// }
 
 		// interactions
 		for (auto game_object_activeinactive = game_object_activeinactives; *game_object_activeinactive; game_object_activeinactive++) {
@@ -5487,45 +5488,45 @@ int main(int argc, const char** argv) {
 				//(*game_object_activeinactive)->update(deltaTime);
 			}
 		}
-		for (auto timed_activeinactive = timed_activeinactives; *timed_activeinactive; timed_activeinactive++) {
-			if ((*timed_activeinactive)->gameObject->isActive()) {
-				(*timed_activeinactive)->update(deltaTime);
-			}
-		}
-		for (auto fadein = fadeins; *fadein; fadein++) {
-			if ((*fadein)->gameObject->isActive()) {
-				//(*fadein)->update(deltaTime);
-			}
-		}
-		for (auto show_message = show_messages; *show_message; show_message++) {
-			if ((*show_message)->gameObject->isActive()) {
-				(*show_message)->update(deltaTime);
-			}
-		}
-		for (auto teleporter_trigger = teleporter_triggers; *teleporter_trigger; teleporter_trigger++) {
-			if ((*teleporter_trigger)->gameObject->isActive()) {
-				// (*teleporter_trigger)->update(deltaTime);
-			}
-		}
+		// for (auto timed_activeinactive = timed_activeinactives; *timed_activeinactive; timed_activeinactive++) {
+		// 	if ((*timed_activeinactive)->gameObject->isActive()) {
+		// 		(*timed_activeinactive)->update(deltaTime);
+		// 	}
+		// }
+		// for (auto fadein = fadeins; *fadein; fadein++) {
+		// 	if ((*fadein)->gameObject->isActive()) {
+		// 		//(*fadein)->update(deltaTime);
+		// 	}
+		// }
+		// for (auto show_message = show_messages; *show_message; show_message++) {
+		// 	if ((*show_message)->gameObject->isActive()) {
+		// 		(*show_message)->update(deltaTime);
+		// 	}
+		// }
+		// for (auto teleporter_trigger = teleporter_triggers; *teleporter_trigger; teleporter_trigger++) {
+		// 	if ((*teleporter_trigger)->gameObject->isActive()) {
+		// 		// (*teleporter_trigger)->update(deltaTime);
+		// 	}
+		// }
 
 		// zoom in out interactions
-		for (auto zoom_in_out = zoom_in_outs; *zoom_in_out; zoom_in_out++) {
-			if ((*zoom_in_out)->gameObject->isActive()) {
-				// (*zoom_in_out)->update(deltaTime);
-			}
-		}
+		// for (auto zoom_in_out = zoom_in_outs; *zoom_in_out; zoom_in_out++) {
+		// 	if ((*zoom_in_out)->gameObject->isActive()) {
+		// 		// (*zoom_in_out)->update(deltaTime);
+		// 	}
+		// }
 
-		for (auto play_sound = play_sounds; *play_sound; play_sound++) {
-			if ((*play_sound)->gameObject->isActive()) {
-				// (*play_sound)->update(deltaTime);
-			}
-		}
+		// for (auto play_sound = play_sounds; *play_sound; play_sound++) {
+		// 	if ((*play_sound)->gameObject->isActive()) {
+		// 		// (*play_sound)->update(deltaTime);
+		// 	}
+		// }
 
-		for (auto tv_programming = tv_programmings; *tv_programming; tv_programming++) {
-			if ((*tv_programming)->gameObject->isActive()) {
-				(*tv_programming)->update(deltaTime);
-			}
-		}
+		// for (auto tv_programming = tv_programmings; *tv_programming; tv_programming++) {
+		// 	if ((*tv_programming)->gameObject->isActive()) {
+		// 		(*tv_programming)->update(deltaTime);
+		// 	}
+		// }
 
 		
 
@@ -5559,11 +5560,11 @@ int main(int argc, const char** argv) {
 			continue;
 		}
 
-		for (auto interactable_message = interactable_messages; *interactable_message; interactable_message++) {
-			if ((*interactable_message)->gameObject->isActive()) {
-				(*interactable_message)->update(currentCamera->gameObject);
-			}
-		}
+		// for (auto interactable_message = interactable_messages; *interactable_message; interactable_message++) {
+		// 	if ((*interactable_message)->gameObject->isActive()) {
+		// 		(*interactable_message)->update(currentCamera->gameObject);
+		// 	}
+		// }
 
 		// ANOTHER HACK: audio sources
 		for (auto audio_source = audio_sources; *audio_source; audio_source++) {
@@ -5704,50 +5705,50 @@ int main(int argc, const char** argv) {
 			pvr_prim(vtx, sizeof(pvr_vertex32_ut) * 4);
 		}
 
-		if (choices_options) {
-			// TODO: don't recalc every frame
-			int choices_count = 0;
-			while(choices_options[++choices_count])
-				;
+		// if (choices_options) {
+		// 	// TODO: don't recalc every frame
+		// 	int choices_count = 0;
+		// 	while(choices_options[++choices_count])
+		// 		;
 			
-			int drawY = 440;
-			for (int choice = choices_count-1; choice >= 0; choice--) {
-				bool current = choice_current == choice;
-				drawTextLeftBottom(&fonts_0, 15, 40, drawY, choices_options[choice], 1, !current, 1, !current);
-				drawY -= 18;
-			}
-			if (choices_prompt) {
-				drawTextLeftBottom(&fonts_1, 20, 40, drawY, choices_prompt, 1, 1, 0.1, 0.1);
-			}
+		// 	int drawY = 440;
+		// 	for (int choice = choices_count-1; choice >= 0; choice--) {
+		// 		bool current = choice_current == choice;
+		// 		drawTextLeftBottom(&fonts_0, 15, 40, drawY, choices_options[choice], 1, !current, 1, !current);
+		// 		drawY -= 18;
+		// 	}
+		// 	if (choices_prompt) {
+		// 		drawTextLeftBottom(&fonts_1, 20, 40, drawY, choices_prompt, 1, 1, 0.1, 0.1);
+		// 	}
 
-			auto contMaple = maple_enum_type(0, MAPLE_FUNC_CONTROLLER);
-			if (contMaple) {
-				auto state = (cont_state_t *)maple_dev_status(contMaple);
-				if (state) {
-					static bool old_down = !state->dpad_down;
-					if (!old_down && state->dpad_down && choice_current < (choices_count-1)) {
-						choice_current++;
-					}
-					old_down = state->dpad_down;
-					static bool old_up = !state->dpad_up;
-					if (!old_up && state->dpad_up && choice_current > 0) {
-						choice_current--;
-					}
-					old_up = state->dpad_up;
+		// 	auto contMaple = maple_enum_type(0, MAPLE_FUNC_CONTROLLER);
+		// 	if (contMaple) {
+		// 		auto state = (cont_state_t *)maple_dev_status(contMaple);
+		// 		if (state) {
+		// 			static bool old_down = !state->dpad_down;
+		// 			if (!old_down && state->dpad_down && choice_current < (choices_count-1)) {
+		// 				choice_current++;
+		// 			}
+		// 			old_down = state->dpad_down;
+		// 			static bool old_up = !state->dpad_up;
+		// 			if (!old_up && state->dpad_up && choice_current > 0) {
+		// 				choice_current--;
+		// 			}
+		// 			old_up = state->dpad_up;
 
-					if (state->a) {
-						choice_chosen = choice_current;
-					}
-				}
-			}
-		} else if (messageText) {
-			if (messageSpeaker) {
-				drawTextLeftBottom(&fonts_1, 20, 40, 390, messageSpeaker, 1, 1, 1, 1);
-			}
-			drawTextLeftBottom(&fonts_0, 15, 40, 440, messageText, 1, 1, 1, 1);
-		} else if (lookAtMessage) {
-			drawTextCentered(&fonts_18, 40, 320, 240, lookAtMessage, 1, 1, 0.1, 0.1);
-		}
+		// 			if (state->a) {
+		// 				choice_chosen = choice_current;
+		// 			}
+		// 		}
+		// 	}
+		// } else if (messageText) {
+		// 	if (messageSpeaker) {
+		// 		drawTextLeftBottom(&fonts_1, 20, 40, 390, messageSpeaker, 1, 1, 1, 1);
+		// 	}
+		// 	drawTextLeftBottom(&fonts_0, 15, 40, 440, messageText, 1, 1, 1, 1);
+		// } else if (lookAtMessage) {
+		// 	drawTextCentered(&fonts_18, 40, 320, 240, lookAtMessage, 1, 1, 0.1, 0.1);
+		// }
 		#if defined(DEBUG_PHYSICS)
 		if (drawphys) {
 			pvr_poly_hdr_t hdr;
