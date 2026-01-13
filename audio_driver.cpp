@@ -15,6 +15,7 @@
 #include <dc/g2bus.h>
 #include <dc/sound/aica_comm.h>
 #include <kos/dbglog.h>
+#include <kos/sem.h>
 
 #define syncf(...) // dbglog(DBG_CRITICAL, __VA_ARGS__)
 #define streamf(...) // dbglog(DBG_CRITICAL, __VA_ARGS__)
@@ -62,7 +63,7 @@ int aica_play_chn(int chn, int size, uint32_t aica_buffer, int fmt, int vol, int
     chan->freq = freq;
     chan->vol = vol;
     chan->pan = pan;
-	chan->version = ++chn_version[chn];
+	// chan->version = ++chn_version[chn];
 	snd_sh4_to_aica(tmp, cmd->size);
     return chn;
 }
@@ -226,7 +227,7 @@ void* audio_periodical(void*) {
                 if (sfx_channel[i].source != nullptr) {
                     int mapped_ch = sfx_channel[i].mapped_ch;
 
-                    uint32_t channel_version = g2_read_32(SPU_RAM_UNCACHED_BASE + AICA_CHANNEL(mapped_ch) + offsetof(aica_channel_t, version));
+                    uint32_t channel_version = 0; //g2_read_32(SPU_RAM_UNCACHED_BASE + AICA_CHANNEL(mapped_ch) + offsetof(aica_channel_t, version));
 
                     if (chn_version[mapped_ch] != channel_version) {
                         syncf("SFX version missmatch, skipping update. expected %d got %d\n", chn_version[mapped_ch], channel_version);
@@ -235,7 +236,7 @@ void* audio_periodical(void*) {
                     // uint16_t channel_pos = (g2_read_32(SPU_RAM_UNCACHED_BASE + AICA_CHANNEL(mapped_ch) + offsetof(aica_channel_t, pos)) & 0xffff);
                     // verbosef("Channel %d pos: %d\n", i, channel_pos);
                     if (!sfx_channel[i].source->loop) {
-                        auto channel_looped = g2_read_32(SPU_RAM_UNCACHED_BASE + AICA_CHANNEL(mapped_ch) + offsetof(aica_channel_t, looped));
+                        auto channel_looped = false; //g2_read_32(SPU_RAM_UNCACHED_BASE + AICA_CHANNEL(mapped_ch) + offsetof(aica_channel_t, looped));
                         // the looped flag is set even for one shots and is a reliable way to know if the channel has finished playing
                         if (channel_looped) {
                             debugf("Auto stopping channel: %d -> %d\n", i, mapped_ch);
@@ -251,7 +252,7 @@ void* audio_periodical(void*) {
             size_t do_read = 0;
             {
                 if (streams[i].source != nullptr) {
-                    uint32_t channel_version = g2_read_32(SPU_RAM_UNCACHED_BASE + AICA_CHANNEL(streams[i].mapped_ch[0]) + offsetof(aica_channel_t, version));
+                    uint32_t channel_version = 0; //g2_read_32(SPU_RAM_UNCACHED_BASE + AICA_CHANNEL(streams[i].mapped_ch[0]) + offsetof(aica_channel_t, version));
 
                     if (chn_version[streams[i].mapped_ch[0]] != channel_version) {
                         syncf("Stream version missmatch, skipping update. expected %d got %d\n", chn_version[streams[i].mapped_ch[0]], channel_version);

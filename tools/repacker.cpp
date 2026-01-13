@@ -1506,10 +1506,17 @@ int main(int argc, const char** argv) {
 
     loadDreamScene(argv[1]);
 
+	#ifdef _WIN32
+	mkdir(repack_data_dir.c_str());
+    mkdir((repack_data_dir + "/tex-tga").c_str());
+    mkdir((repack_data_dir + "/tex").c_str());
+    mkdir((repack_data_dir + "/mesh").c_str());
+	#else
     mkdir(repack_data_dir.c_str(), 0755);
     mkdir((repack_data_dir + "/tex-tga").c_str(), 0755);
     mkdir((repack_data_dir + "/tex").c_str(), 0755);
     mkdir((repack_data_dir + "/mesh").c_str(), 0755);
+	#endif
 
     std::vector<pvr_tex> native_textures;
 	std::map<sha256_type, size_t> native_textures_map;
@@ -1558,7 +1565,11 @@ int main(int argc, const char** argv) {
             writeTGA(tga_filename.c_str(), imageData, nw, nh, 32);
     
             std::stringstream encodeCmd;
-            encodeCmd << "vendor/pvrtex/pvrtex -i " << tga_filename << " -o " << pvr_filename << " -c small -d";
+			#ifdef _WIN32
+			encodeCmd << "vendor\\pvrtex\\pvrtex -i " << tga_filename << " -o " << pvr_filename << " -c small -d";
+			#else
+			encodeCmd << "vendor/pvrtex/pvrtex -i " << tga_filename << " -o " << pvr_filename << " -c small -d";
+			#endif
     
             std::cout << "Runing: " << encodeCmd.str() << std::endl;
             auto res = system(encodeCmd.str().c_str());
@@ -1608,7 +1619,7 @@ int main(int argc, const char** argv) {
 		
         if (!std::filesystem::exists(mesh_filename)) {
             auto compressed_mesh = process_mesh(mesh);
-            auto mesh_file = std::ofstream(mesh_filename);
+            auto mesh_file = std::ofstream(mesh_filename, std::ios::binary);
 
             mesh_file.write("DCUENM02", 8);
             mesh_file.write((const char*)&compressed_mesh.bounding_sphere, sizeof(compressed_mesh.bounding_sphere));
@@ -1619,7 +1630,7 @@ int main(int argc, const char** argv) {
         }
 
 		if (native_meshes_map.find(hash_result) == native_meshes_map.end()) {
-			auto mesh_file = std::ifstream(mesh_filename);
+			auto mesh_file = std::ifstream(mesh_filename, std::ios::binary);
 			char tag[9] = { 0 };
 			mesh_file.read(tag, 8);
 			if (memcmp(tag, "DCUENM02", 8) != 0) {
@@ -1650,7 +1661,7 @@ int main(int argc, const char** argv) {
 
 	std::cout << "Writting out scene " << argv[2] << std::endl;
 
-	auto outfile = std::ofstream(argv[2]);
+	auto outfile = std::ofstream(argv[2], std::ios::binary);
 
     outfile.write("DCUENS05", 8);
     

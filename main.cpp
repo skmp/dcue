@@ -363,7 +363,7 @@ void load_pvr(const char *fname, texture_t* texture) {
     uint8_t temp[2048];
     
     size_t remaining = HDR.nTextureDataSize - 16;
-    texture->data = (pvr_ptr_t)alloc_malloc(&texture->data, remaining);
+    texture->data = (pvr_ptr_t)pvr_mem_malloc(remaining);
     uintptr_t dst = (uintptr_t)texture->data;
 
     while (remaining > 0) {
@@ -404,7 +404,7 @@ bool loadScene(const char* scene) {
     for (uint32_t i = 0; i < textureCount; ++i) {
         auto tex = textures[i] = new texture_t();
         in.read(reinterpret_cast<char*>(&tmp), sizeof(tmp));
-        tex->data = alloc_malloc(&tex->data, tmp);
+        tex->data = pvr_mem_malloc(tmp);
         in.read((char*)&tex->flags, sizeof(tex->flags));
 		in.read((char*)&tex->offs, sizeof(tex->offs));
 		in.read((char*)&tex->lw, sizeof(tex->lw));
@@ -644,7 +644,7 @@ inline void pvr_poly_compile_fast(pvr_poly_hdr_t *dst, pvr_poly_cxt_t *src) {
 		#if defined(DC_SIM)
 		txr_base = (ptr_t)src->txr.base - (ptr_t)emu_vram;
 		#else
-        txr_base = (ptr_t)src->txr.base;
+        txr_base = (uint32)src->txr.base;
 		#endif
         txr_base = (txr_base & 0x00fffff8) >> 3;
         dst->mode3 |= txr_base;
@@ -5334,7 +5334,7 @@ int main(int argc, const char** argv) {
 	InitializeAudioClips();
 	InitializeAudioSources();
 
-	printf("VRAM: %d KB free\n", static_cast<int>(alloc_count_free()) / 1024);
+	// printf("VRAM: %d KB free\n", static_cast<int>(alloc_count_free()) / 1024);
 
 	#if 0
 	if (strcmp(LEVEL_NAME, "factoryforest") != 0) {

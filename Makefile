@@ -28,9 +28,10 @@ COMMON_SRCS = \
 	main.cpp \
 	audio_driver.cpp \
 	pavo/pavo.cpp \
-	vendor/gldc/alloc.cpp \
 	vendor/dca3/thread.cpp \
 	$(GEN_DIR)/level_loader.cpp
+
+# vendor/gldc/alloc.cpp 
 
 # Generated level.cpp files - placed in levels directory for simplicity
 GENERATED_LEVEL_CPPS := $(foreach level,$(LEVELS),levels/$(level)/level.cpp)
